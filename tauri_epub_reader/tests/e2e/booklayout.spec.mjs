@@ -237,3 +237,66 @@ test('DCL1 publisher drop-cap spans yield to the engine-aligned app drop cap', a
   expect(on.dyn, 'initial-letter branch present').toContain('initial-letter: 2');
   expect(on.dyn, 'float fallback retained for engines without support').toContain('@supports not (initial-letter: 2)');
 });
+
+// TBL: table fragmentation. Publisher table wrappers set overflow-x:auto —
+// a scroll container is monolithic in fragmentation, so a table taller than
+// the page column gets CLIPPED at the column edge and its remaining rows
+// never render anywhere (the next page opens with the post-table text).
+// The app unwraps scroll containers around tables so rows flow across pages.
+test('TBL1 scroll-container table wrappers fragment instead of clipping rows', async ({ page }) => {
+  const rows = Array.from({ length: 16 }, (_, i) =>
+    `<tr><td>Row ${i + 1} left cell with enough text to wrap into several lines inside the narrow column box</td>` +
+    `<td>Row ${i + 1} right cell with enough text to wrap into several lines inside the narrow column box</td></tr>`).join('');
+  const files = [
+    ['mimetype', 'application/epub+zip'],
+    ['META-INF/container.xml',
+      '<?xml version="1.0" encoding="utf-8"?>\n' +
+      '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">\n' +
+      '  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>\n' +
+      '</container>'],
+    ['OEBPS/style.css',
+      '.table-container{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;margin:1.8em 0;}\n' +
+      'table.comparison-table{width:100%;border-collapse:collapse;}\n' +
+      'table.comparison-table td{padding:0.75em 1em;vertical-align:top;line-height:1.5;}'],
+    ['OEBPS/ch0.xhtml',
+      '<?xml version="1.0" encoding="utf-8"?>\n' +
+      '<!DOCTYPE html>\n<html xmlns="http://www.w3.org/1999/xhtml"><head>' +
+      '<link href="style.css" rel="stylesheet" type="text/css"/></head><body>' +
+      '<p>Intro paragraph before the table with enough words to fill some space in the column.</p>' +
+      '<div class="table-container"><table class="comparison-table"><tbody>' + rows + '</tbody></table></div>' +
+      '<p>Trailing paragraph after the table so the next page has follow-on content.</p>' +
+      '</body></html>'],
+    ['OEBPS/content.opf',
+      '<?xml version="1.0" encoding="utf-8"?>\n' +
+      '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bid">\n' +
+      '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">\n' +
+      '<dc:identifier id="bid">urn:folio:test:tbl</dc:identifier>\n' +
+      '<dc:title>TBL Table Test</dc:title><dc:language>en</dc:language>\n' +
+      '</metadata>\n' +
+      '<manifest><item id="c0" href="ch0.xhtml" media-type="application/xhtml+xml"/>' +
+      '<item id="css" href="style.css" media-type="text/css"/></manifest>\n' +
+      '<spine><itemref idref="c0"/></spine>\n</package>'],
+  ];
+  const buf = Buffer.from(zipStore(files));
+  await page.setInputFiles('#file', { name: 'tbl.epub', mimeType: 'application/epub+zip', buffer: buf });
+  await page.waitForFunction(() => document.body.classList.contains('state-reading'), null, { timeout: 15000 });
+  await page.waitForTimeout(900);
+  const r = await page.evaluate(() => {
+    const d = [...document.querySelectorAll('#viewer iframe')]
+      .map(f => f.contentDocument).find(Boolean);
+    const wrap = d.querySelector('.table-container');
+    const table = d.querySelector('table');
+    const xs = [...new Set([...table.querySelectorAll('tbody tr')]
+      .map(tr => Math.round(tr.getBoundingClientRect().x)))];
+    return {
+      overflowX: getComputedStyle(wrap).overflowX,
+      overflowY: getComputedStyle(wrap).overflowY,
+      rowCols: xs.length,
+      dyn: d.getElementById('folio-dyn').textContent,
+    };
+  });
+  expect(r.overflowX, 'wrapper no longer a scroll container (monolithic in fragmentation)').toBe('visible');
+  expect(r.overflowY).toBe('visible');
+  expect(r.rowCols, 'rows fragment across more than one page column').toBeGreaterThanOrEqual(2);
+  expect(r.dyn, 'unwrap rule armed').toContain('div:has(table)');
+});

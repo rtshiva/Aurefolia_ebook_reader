@@ -2790,6 +2790,15 @@ h1,h2,h3{margin:1.6em 0 .8em !important;}
 blockquote{margin:1.3em 1.6em !important;padding-left:1.1em;border-left:2px solid ${t.hairS} !important;}
 a{color:${t.accent} !important;text-underline-offset:.16em;}
 img,svg,video,canvas{max-width:100% !important;height:auto !important;}
+/* Publisher table wrappers (.table-container etc.) set overflow-x:auto — a
+   scroll container is MONOLITHIC in fragmentation, so a table taller than
+   the page column gets clipped at the column edge and its remaining rows
+   never render anywhere (the next page then opens with the post-table text;
+   probe: one 1897px box in a 734px column). Pagination requires
+   fragmentation: unwrap scroll containers around tables and let rows flow
+   across pages; wide tables are capped to the column instead. */
+div:has(table){overflow-x:visible !important;overflow-y:visible !important;}
+table{max-width:100% !important;break-inside:auto !important;page-break-inside:auto !important;}
 ::selection{background:${t.sel};color:${t.ink};}
 b.fio-b{font-weight:700;}
 ::highlight(tts-hl){background:${rgba(t.accent,.28)};color:inherit;}
