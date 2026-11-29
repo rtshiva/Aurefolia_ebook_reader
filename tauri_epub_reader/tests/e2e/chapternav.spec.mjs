@@ -255,3 +255,94 @@ test('CN5 chapter buttons automatically hide when window narrows and buttons app
   const restoredVis = await page.evaluate(() => getComputedStyle(document.getElementById('chLabelNext')).visibility);
   expect(restoredVis).not.toBe('hidden');
 });
+
+// CN6: duplicate-href TOC runs with NO fragments (real-world: a part divider
+// and its first chapter converted to the SAME spine file — Taoism: The
+// Parting of the Way). Both entries share one anchor step, so first-wins
+// resolution pinned the whole file to the divider label and the Next pill
+// offered a same-file target that display() no-ops: the reader could not
+// advance past the chapter. The resolver must break ties toward the LATER
+// entry, and a same-file no-fragment jump must seek to the file start
+// instead of silently doing nothing.
+async function openDupHrefBook(page) {
+  await fresh(page);
+  await openDemo(page);
+  await page.waitForFunction(() => !state.loading, null, { timeout: 12000 });
+  await page.evaluate(async () => {
+    const para = (s) => s.repeat(40);
+    const chapter = (n, paras) => '<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch' + n + '</title></head><body>' +
+      '<h1>Chapter ' + n + '</h1>' + Array.from({ length: paras }, (_, k) =>
+        '<p>Paragraph ' + (k + 1) + ' of chapter ' + n + '. ' + para('Words flow across lines and pages while the reader wanders through the prose with steady attention. ') + '</p>').join('') +
+      '</body></html>';
+    const zip = new JSZip();
+    zip.file('mimetype', 'application/epub+zip');
+    zip.file('META-INF/container.xml',
+      '<?xml version="1.0" encoding="utf-8"?>\n<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>');
+    zip.file('OEBPS/text/ch1.xhtml', chapter(1, 24));
+    zip.file('OEBPS/text/ch2.xhtml', chapter(2, 40));   // divider + chapter: two TOC entries, one file
+    zip.file('OEBPS/text/ch3.xhtml', chapter(3, 24));
+    const entries = [
+      ['text/ch1.xhtml', 'One'],
+      ['text/ch2.xhtml', 'Part Two: The Divider'],
+      ['text/ch2.xhtml', 'Two'],                          // duplicate href, no fragment
+      ['text/ch3.xhtml', 'Three'],
+    ];
+    let manifest = '', spine = '', lis = '', points = '';
+    const files = ['text/ch1.xhtml', 'text/ch2.xhtml', 'text/ch3.xhtml'];
+    files.forEach((href, f) => {
+      manifest += '<item id="c' + (f + 1) + '" href="' + href + '" media-type="application/xhtml+xml"/>';
+      spine += '<itemref idref="c' + (f + 1) + '"/>';
+    });
+    entries.forEach(([href, label], i) => {
+      lis += '<li><a href="' + href + '">' + label + '</a></li>';
+      points += '<navPoint id="np' + (i + 1) + '" playOrder="' + (i + 1) + '"><navLabel><text>' + label + '</text></navLabel><content src="' + href + '"/></navPoint>';
+    });
+    zip.file('OEBPS/nav.xhtml',
+      '<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Nav</title></head><body><nav epub:type="toc" xmlns:epub="http://www.idpf.org/2007/ops"><ol>' + lis + '</ol></nav></body></html>');
+    zip.file('OEBPS/toc.ncx',
+      '<?xml version="1.0" encoding="utf-8"?>\n<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head><meta name="dtb:uid" content="urn:folio:dup"/></head><docTitle><text>Dup</text></docTitle><navMap>' + points + '</navMap></ncx>');
+    zip.file('OEBPS/content.opf',
+      '<?xml version="1.0" encoding="utf-8"?>\n<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="bid">urn:folio:dup</dc:identifier><dc:title>Dup Href</dc:title><dc:creator>Tester</dc:creator><dc:language>en</dc:language><meta property="dcterms:modified">2026-09-30T00:00:00Z</meta></metadata>' +
+      '<manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>' + manifest + '</manifest>' +
+      '<spine toc="ncx">' + spine + '</spine></package>');
+    const b = await zip.generateAsync({ type: 'arraybuffer' });
+    await openBuffer(b, 'Dup Href');
+  });
+  await page.waitForFunction(() => document.body.classList.contains('state-reading'), null, { timeout: 12000 });
+  await page.waitForFunction(() => tocItems && tocItems.length === 4, null, { timeout: 12000 });
+  await page.waitForTimeout(800);
+}
+
+test('CN6 duplicate-href TOC entries resolve to the chapter and Next crosses the file', async ({ page }) => {
+  await openDupHrefBook(page);
+
+  // ch1 -> Next: the part-divider entry (same file as the chapter entry)
+  await page.locator('#chLabelNext').click();
+  await page.waitForFunction(() => chNavIdx >= 1, null, { timeout: 12000 });
+  // Identity must resolve to the LATER duplicate ("Two"), not the divider —
+  // equal anchor steps (both no-fragment) break ties toward the chapter.
+  await page.waitForFunction(() => chNavIdx === 2, null, { timeout: 12000 });
+
+  // Next from the chapter entry -> the next DISTINCT file (ch3). This is the
+  // reported deadlock: the pill used to offer the same-file entry and no-op.
+  await page.locator('#chLabelNext').click();
+  await page.waitForFunction(() => chNavIdx === 3, null, { timeout: 12000 });
+  expect(await page.evaluate(() => state.rendition.currentLocation().start.index), 'Next crossed into ch3')
+    .toBe(2);
+
+  // Back into ch2, page forward, then TOC-style jump to the divider entry
+  // (same file, no fragment): must SEEK to the file top, not silently no-op.
+  await page.evaluate(() => jumpToTocIndex(2));
+  await page.waitForFunction(() => chNavIdx === 2, null, { timeout: 12000 });
+  await page.evaluate(() => turn(1));
+  await page.waitForTimeout(1000);
+  const before = await page.evaluate(() => document.getElementById('pageBadge').textContent);
+  await page.evaluate(() => jumpToTocIndex(1));
+  await page.waitForTimeout(1600);
+  const after = await page.evaluate(() => document.getElementById('pageBadge').textContent);
+  expect(after, 'same-file no-fragment TOC jump seeks to the file top').not.toBe(before);
+
+  // Navigation still works after the seek: Next -> ch3 again.
+  await page.locator('#chLabelNext').click();
+  await page.waitForFunction(() => chNavIdx === 3, null, { timeout: 12000 });
+});

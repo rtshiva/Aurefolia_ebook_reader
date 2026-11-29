@@ -4976,6 +4976,43 @@ async function displaySectionAnchor(base, frag){
   await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
   return true;
 }
+/* Same-file TOC seek: display() no-ops when the section is already open
+   (gotcha #3), so a TOC entry pointing at the open file without a fragment
+   (duplicate-href part-divider + chapter runs) must seek explicitly — a
+   text-terminal CFI at the section's first text node, driven through the
+   same double-display pattern displaySectionAnchor uses (a cross-section
+   CFI render can land at the head; the second display rides the
+   same-section seek path, which honors it). Returns false when nothing
+   could be built, so callers don't claim a jump that didn't happen. */
+async function seekSectionStart(sec){
+  if(!state.rendition || !state.book || !sec) return false;
+  try{
+    if(!sec.document) await sec.load(state.book.load.bind(state.book));
+    const doc = sec.document;
+    if(!doc || !doc.body || !doc.createRange || !sec.cfiFromRange) return false;
+    let tn = null;
+    if(doc.createTreeWalker){
+      const w = doc.createTreeWalker(doc.body, 4 /* NodeFilter.SHOW_TEXT */);
+      tn = w.nextNode();
+    }
+    if(!tn) return false;
+    const r = doc.createRange();
+    r.setStart(tn, 0);
+    r.setEnd(tn, 0);
+    const cfi = sec.cfiFromRange(r);
+    if(!cfi) return false;
+    const settled = nextRelocated(1500);
+    await state.rendition.display(cfi);
+    await settled;
+    await new Promise(r2 => requestAnimationFrame(() => requestAnimationFrame(r2)));
+    try{ await state.rendition.display(cfi); }catch(_){}
+    await new Promise(r2 => requestAnimationFrame(() => requestAnimationFrame(r2)));
+    return true;
+  }catch(e){
+    console.warn('seekSectionStart failed:', e);
+    return false;
+  }
+}
 /* Book-internal link display: links inside a chapter resolve against THAT
    document, but rendition.display() looks the target up verbatim in
    spineByHref — no ./ ../ or subdir handling. Books whose OPF sits above
@@ -6926,7 +6963,11 @@ function resolveTocIdx(loc){
         let best = -1, bestStep = -1;
         for(const x of baseMatches){
           const s = steps.get(x.i);
-          if(s !== undefined && s <= curStep && s > bestStep){ best = x.i; bestStep = s; }
+          // Equal steps (no-fragment duplicate TOC entries — "Part Two" and
+          // "1. Inaction" both -> one file) must resolve to the LATER entry:
+          // first-wins pinned the whole file to the part divider and the
+          // Next pill offered a same-file jump that display() no-ops.
+          if(s !== undefined && s <= curStep && (s > bestStep || (s === bestStep && x.i > best))){ best = x.i; bestStep = s; }
         }
         idx = best >= 0 ? best : (curMatch ? curMatch.i : baseMatches[0].i);
       } else {
@@ -13159,6 +13200,19 @@ async function jumpToTocIndex(idx){
   const hi = href.indexOf('#');
   const base = hi >= 0 ? href.slice(0, hi) : href;
   const frag = hi >= 0 ? href.slice(hi + 1) : '';
+  // Duplicate-href TOC runs (a part divider and its chapter sharing one
+  // file, no fragments): a no-fragment target for the OPEN section is a
+  // known epub.js display() no-op (gotcha #3) — it must seek to the section
+  // start instead, or the click toasts success and nothing moves.
+  let tgtSec = null;
+  if(!frag && state.book && state.book.spine){
+    try{
+      const baseName = base.split('/').pop();
+      tgtSec = state.book.spine.spineItems.find(s => String(s.href || '').split('/').pop().split('#')[0] === baseName) || null;
+    }catch(e){}
+  }
+  const curIdx = (() => { try{ const l = state.rendition.currentLocation(); return l && l.start ? l.start.index : -1; }catch(e){ return -1; } })();
+  const sameFileNoFrag = !!(tgtSec && tgtSec.index === curIdx);
   let jumped = false;
   try{
     if(frag && state.book && state.book.spine){
@@ -13167,9 +13221,12 @@ async function jumpToTocIndex(idx){
       // text-terminal CFI built from the section document.
       jumped = await displaySectionAnchor(base, frag);
     }
+    if(!jumped && sameFileNoFrag){
+      jumped = await seekSectionStart(tgtSec);
+    }
     if(!jumped){
       await state.rendition.display(href);
-      jumped = true;
+      jumped = !sameFileNoFrag;   // same-file no-fragment display() is a no-op — don't claim success
     }
   }catch(e){
     console.warn('jumpToTocIndex display failed:', e);
