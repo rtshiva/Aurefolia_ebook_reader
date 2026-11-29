@@ -2703,17 +2703,46 @@ function buildCSS(){
   const pgTe = Math.max(pgT, ornBand);
   const pgBe = Math.max(pgB, ornBand);
   const dropCapCss = settings.dropCaps ? `
+/* Publisher drop caps: books ship their own floated first-letter spans
+   (.dropcap etc.) tuned to THEIR font metrics — under the app's forced font
+   stack the hand-tuned margins land the cap visibly below the neighbouring
+   text's top. When the app's drop-caps feature owns the paragraph, those
+   spans are marked (markPublisherDropcaps) and neutralized here, so the
+   app's ::first-letter below renders the drop cap instead. */
+[data-folio-pub-dropcap]{float:none !important;font-size:100% !important;margin:0 !important;padding:0 !important;
+  line-height:inherit !important;display:inline !important;}
 body > p:first-of-type::first-letter,
 section > p:first-of-type::first-letter,
 article > p:first-of-type::first-letter,
 div > p:first-of-type::first-letter {
-  font-size: 3.1em !important;
-  float: left !important;
-  line-height: 0.82 !important;
-  margin: 0.08em 0.12em 0 0 !important;
   font-family: ${stack} !important;
   color: ${t.accent} !important;
   font-weight: 700 !important;
+}
+/* Engine-computed drop cap: initial-letter spans two lines and RAISES the
+   cap so the letter's top aligns with the first line's cap height (probe
+   measured: float recipe sat 4px low on the default Literata stack;
+   initial-letter is exact). The float recipe below stays only for engines
+   without initial-letter support. */
+@supports (initial-letter: 2) {
+  body > p:first-of-type::first-letter,
+  section > p:first-of-type::first-letter,
+  article > p:first-of-type::first-letter,
+  div > p:first-of-type::first-letter {
+    initial-letter: 2 !important;
+    margin: 0 !important;
+  }
+}
+@supports not (initial-letter: 2) {
+  body > p:first-of-type::first-letter,
+  section > p:first-of-type::first-letter,
+  article > p:first-of-type::first-letter,
+  div > p:first-of-type::first-letter {
+    font-size: 3.1em !important;
+    float: left !important;
+    line-height: 0.82 !important;
+    margin: 0.08em 0.12em 0 0 !important;
+  }
 }` : '';
 
   /* Classic book indent style: first-line indents instead of inter-paragraph
@@ -4471,6 +4500,36 @@ function applyChapterBase(d, secUrl){
 
 /* Detection and normalization for dedicated image-only chapters (cover, titlepage,
    frontispiece, back cover) to fit the full page height while preserving aspect ratio. */
+/* Publisher drop caps: books ship their own floated first-letter spans
+   (.dropcap etc.) tuned to THEIR font metrics; under the app's forced font
+   stack they misalign (cap top below the neighbouring text's top). Mark them
+   so buildCSS's [data-folio-pub-dropcap] rule (armed only while the app's
+   drop-caps feature owns the paragraph) can neutralize them and let the
+   engine-aligned ::first-letter render the drop cap. Detection is inert
+   without the CSS rule, so toggling dropCaps needs no DOM re-scan. */
+function markPublisherDropcaps(d){
+  if(!d || !d.body) return;
+  let win = null;
+  try{ win = d.defaultView; }catch(e){}
+  if(!win || !win.getComputedStyle) return;
+  const paras = d.querySelectorAll('body > p:first-of-type, section > p:first-of-type, article > p:first-of-type, div > p:first-of-type');
+  paras.forEach(p => {
+    const kid = p.firstElementChild;
+    if(!kid || kid.dataset.folioPubDropcap) return;
+    // the span must wrap exactly the drop letter — longer runs keep the
+    // publisher's own styling (their intent covers more than one letter)
+    if((kid.textContent || '').trim().length !== 1) return;
+    let cs = null, csP = null;
+    try{ cs = win.getComputedStyle(kid); csP = win.getComputedStyle(p); }catch(e){ return; }
+    if(!cs || !csP) return;
+    const fs = parseFloat(cs.fontSize) || 0;
+    const pfs = parseFloat(csP.fontSize) || 16;
+    if(cs.cssFloat !== 'none' && fs > pfs * 1.4){
+      kid.dataset.folioPubDropcap = '1';
+      Dbg.log('CSS', 'pub-dropcap', { cls: kid.className && String(kid.className).slice(0, 30), fs: Math.round(fs) });
+    }
+  });
+}
 function isImageOnlyDoc(d){
   if(!d || !d.body) return false;
   const imgs = Array.from(d.querySelectorAll('img, svg image, svg'));
@@ -4675,6 +4734,9 @@ function onContent(contents){
   }catch(e){}
   // Normalize full-height image-only chapters (cover, titlepage, frontispiece, back cover)
   try{ normalizeImageOnlyDoc(d); }catch(eImg){}
+  // Publisher drop-cap spans: mark before the cache capture (gotcha #23 —
+  // the preload writer must do the same or replays lose the marking).
+  try{ markPublisherDropcaps(d); }catch(eDrop){}
   // FXL fallback: url-based opens skip the sanitize scan, so the page aspect
   // lands here from the first section's viewport meta — one stage re-fit.
   try{
@@ -7972,6 +8034,7 @@ class PageCacheManager {
               }catch(e1){}
               try{ if(settings.pageOrnaments && !sectionDoc.getElementById('folio-pcs')){ sectionDoc.documentElement.insertAdjacentHTML('beforeend', pageOrnMarkup(spineIndex)); } }catch(e2){}
               try{ normalizeImageOnlyDoc(sectionDoc); }catch(eImg){}
+              try{ markPublisherDropcaps(sectionDoc); }catch(eDrop){}
               // Book-on-table opening leaf: this preloaded entry OVERWRITES
               // the onContent capture in chapterHtmls (last write wins), so
               // the first section must carry the shift class here too — or

@@ -2,7 +2,7 @@
 // the paper-edge sheen layers, the spine-valley sheen, and the drawer
 // desk-shift (stage yields toward the free side without EPUB reflow).
 import { test, expect } from '@playwright/test';
-import { fresh, openDemoReady } from './helpers.mjs';
+import { fresh, openDemoReady, zipStore } from './helpers.mjs';
 
 test.beforeEach(async ({ page }) => { await fresh(page); });
 
@@ -163,4 +163,77 @@ test('BL10 opening leaf shift: single-page mode renders unshifted', async ({ pag
   });
   expect(r.cls, 'no shift class in single-page mode').toBe(false);
   expect(r.tx, 'body not translated in single-page mode').toBe('none');
+});
+
+// DCL: drop caps. Books ship their own floated first-letter spans tuned to
+// THEIR font metrics; under the app's forced font stack the cap lands below
+// the neighbouring text's top (user-reported on a real epub). With the app's
+// drop-caps feature on, publisher spans are marked + neutralized and the
+// engine-aligned ::first-letter (initial-letter: 2) renders the cap instead;
+// with the feature off the publisher's own design renders untouched.
+test('DCL1 publisher drop-cap spans yield to the engine-aligned app drop cap', async ({ page }) => {
+  const files = [
+    ['mimetype', 'application/epub+zip'],
+    ['META-INF/container.xml',
+      '<?xml version="1.0" encoding="utf-8"?>\n' +
+      '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">\n' +
+      '  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>\n' +
+      '</container>'],
+    ['OEBPS/style.css',
+      '.dropcap{font-size:290%;margin:-0.18em 0em -0.4em 0em;float:left;}\n' +
+      'p.noindent{text-indent:0em;}'],
+    ['OEBPS/ch0.xhtml',
+      '<?xml version="1.0" encoding="utf-8"?>\n' +
+      '<!DOCTYPE html>\n<html xmlns="http://www.w3.org/1999/xhtml"><head>' +
+      '<link href="style.css" rel="stylesheet" type="text/css"/></head><body>' +
+      '<p class="noindent"><span class="dropcap">I</span> know. This might sound like the last thing you want to hear, but some stress is ever-present in life and coping means accepting that.</p>' +
+      '<p>Second paragraph with enough words to paginate naturally across the column width for the reader.</p>' +
+      '</body></html>'],
+    ['OEBPS/content.opf',
+      '<?xml version="1.0" encoding="utf-8"?>\n' +
+      '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bid">\n' +
+      '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">\n' +
+      '<dc:identifier id="bid">urn:folio:test:dcl</dc:identifier>\n' +
+      '<dc:title>DCL Dropcap Test</dc:title><dc:language>en</dc:language>\n' +
+      '</metadata>\n' +
+      '<manifest><item id="c0" href="ch0.xhtml" media-type="application/xhtml+xml"/>' +
+      '<item id="css" href="style.css" media-type="text/css"/></manifest>\n' +
+      '<spine><itemref idref="c0"/></spine>\n</package>'],
+  ];
+  const buf = Buffer.from(zipStore(files));
+  await page.setInputFiles('#file', { name: 'dcl.epub', mimeType: 'application/epub+zip', buffer: buf });
+  await page.waitForFunction(() => document.body.classList.contains('state-reading'), null, { timeout: 15000 });
+  await page.waitForTimeout(900);
+
+  // Feature OFF (default): the publisher's own drop cap renders untouched.
+  const off = await page.evaluate(() => {
+    const d = [...document.querySelectorAll('#viewer iframe')]
+      .map(f => f.contentDocument).find(Boolean);
+    const p = d.querySelector('body > p:first-of-type, section > p:first-of-type, article > p:first-of-type, div > p:first-of-type');
+    const kid = p.firstElementChild;
+    return { marked: !!kid.dataset.folioPubDropcap, float: getComputedStyle(kid).cssFloat,
+             dyn: d.getElementById('folio-dyn').textContent };
+  });
+  expect(off.marked, 'span marked inertly even with the feature off').toBe(true);
+  expect(off.float, 'feature off: publisher float survives').toBe('left');
+  expect(off.dyn, 'feature off: no neutralization rule armed').not.toContain('[data-folio-pub-dropcap]');
+
+  // Feature ON: span neutralized, ::first-letter carries initial-letter.
+  await page.evaluate(() => { settings.dropCaps = true; save(); refreshCSS(); });
+  await page.waitForTimeout(600);
+  const on = await page.evaluate(() => {
+    const d = [...document.querySelectorAll('#viewer iframe')]
+      .map(f => f.contentDocument).find(Boolean);
+    const p = d.querySelector('body > p:first-of-type, section > p:first-of-type, article > p:first-of-type, div > p:first-of-type');
+    const kid = p.firstElementChild;
+    const cs = getComputedStyle(p, '::first-letter');
+    return { float: getComputedStyle(kid).cssFloat, fs: getComputedStyle(kid).fontSize,
+             il: cs.initialLetter, cssFloatLetter: cs.cssFloat,
+             dyn: d.getElementById('folio-dyn').textContent };
+  });
+  expect(on.float, 'feature on: publisher span neutralized').toBe('none');
+  expect(on.il, 'engine-aligned initial-letter on the first letter').toBe('2');
+  expect(on.dyn, 'neutralization rule armed').toContain('[data-folio-pub-dropcap]');
+  expect(on.dyn, 'initial-letter branch present').toContain('initial-letter: 2');
+  expect(on.dyn, 'float fallback retained for engines without support').toContain('@supports not (initial-letter: 2)');
 });
