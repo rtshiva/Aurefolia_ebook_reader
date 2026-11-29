@@ -25,6 +25,7 @@ tauri_epub_reader/tests/manual/shots/
 # one-off probe evidence screenshots (flip/flicker/rebrand investigations);
 # probe scripts are committed, their PNG outputs are disposable
 tauri_epub_reader/tests/manual/*.png
+tauri_epub_reader/tests/manual/seuss-probe/
 
 # user asset downloads + regenerable ornament intermediates (normalized
 # pieces live in src/assets/ornaments/page-art.js + VECTEEZY-LICENSE.txt)

@@ -2451,16 +2451,59 @@ function effMarginVertical(){
 /* ---------------- the fit engine ----------------
    Safari-Reader logic, for one page or two: type follows the screen,
    each line keeps the chosen character count, height balances pages. */
+/* Fixed-layout (pre-paginated) books — scanned picture books (Dr. Seuss et
+   al.): every spine section is one full-page image with a viewport meta, and
+   the OPF declares rendition:layout=pre-paginated with page-spread-left/right
+   itemrefs. epub.js has a native FXL path for these (slot-locked views +
+   Contents.fit() scaling + spread pairing) which activates off
+   package.metadata.layout — this state only carries what epub.js does NOT
+   parse for us: the page aspect for stage sizing. Filled in
+   sanitizeEpubEntities (pre-open, deterministic); url-based opens re-detect
+   at first onContent. */
+let FolioFXL = null;   // { layout:'pre-paginated', pageW, pageH } | null
+function fxlActive(){
+  return !!(state.book && state.book.package && state.book.package.metadata &&
+            state.book.package.metadata.layout === 'pre-paginated');
+}
+function fxlAspect(){
+  return (FolioFXL && FolioFXL.pageW > 0 && FolioFXL.pageH > 0) ? (FolioFXL.pageW / FolioFXL.pageH) : 0;
+}
+/* FXL slot height = the live viewer rect (the chrome estimate errs small,
+   leaving paper strips above/below the scan). */
+function fxlSlotH(fallback){
+  try{
+    const v = el('viewer');
+    const r = v && v.getBoundingClientRect();
+    if(r && r.height > 100) return r.height;
+  }catch(e){}
+  return fallback;
+}
 function fitInfo(){
   const m = settings.measure;
   const padX = clamp(innerWidth*0.05, 24, 48);
   const w = innerWidth - padX*2;
   const h = innerHeight - 150;
   const fs = Math.round( clamp(Math.min(w/m, 700/m, h/26), 17, 23) *10 )/10;
+  if(fxlActive()){
+    /* FXL: the page IS the layout — the stage follows the book's page aspect
+       so a scan fills its slot edge-to-edge (no text-metric letterbox). */
+    const aspect = fxlAspect();
+    return { fs, mw: Math.round(aspect > 0 ? Math.min(w, fxlSlotH(h)*aspect) : Math.min(w, 900)) };
+  }
   return { fs, mw: Math.round(Math.min(m*fs, w)) };
 }
 function spreadMetrics(){
   const padX = clamp(innerWidth*0.05, 24, 48);
+  if(fxlActive()){
+    /* FXL spreads: two full-bleed scans, spine gap 0 (epub.js forces it in
+       Layout.calculate), and no text-readability feasibility gate — pages
+       are images, they scale. */
+    const availW = Math.max(100, innerWidth - padX*2);
+    const slotH = fxlSlotH(Math.max(100, innerHeight - 150));
+    const aspect = fxlAspect();
+    const slotW = Math.round(aspect > 0 ? Math.min(availW/2, slotH*aspect) : availW/2);
+    return { feasible: true, fs: 16, pageW: slotW, gutter: 0, mw: slotW*2 };
+  }
   /* The epub.js gap IS the page-margin mechanism: per-page side inset =
      gap/2 in both modes, and the spread spine gutter equals the whole gap.
      Auto follows the desk gutter (today's behaviour); an explicit
@@ -2485,6 +2528,11 @@ function effSize(){
   return clamp(base * _osTextScale / 100, 9, 45);
 }
 function effWidth(){
+  if(fxlActive()){
+    /* FXL: the stage IS the page aspect (text-width presets don't apply to
+       full-page scans — a manual value would only re-letterbox them). */
+    return Math.round(state.spreadOn ? spreadMetrics().mw : fitInfo().mw);
+  }
   const padX = clamp(innerWidth*0.05, 24, 48);
   const availW = Math.max(100, Math.round(innerWidth - padX*2));
   const sp = !!state.spreadOn;
@@ -2590,7 +2638,9 @@ function applyFit(){
   rs.setProperty('--fit-mw', f.mw+'px');
   rs.setProperty('--fit-font', (FONTS[settings.font]||FONTS.literata).stack);
   rs.setProperty('--mw', mw+'px');
-  rs.setProperty('--gut', sm.gutter+'px');
+  /* FXL keeps the layout gap at 0 (full-bleed scans meet at the fold) but the
+     desk-level spine crease still paints over it — a fixed modest width. */
+  rs.setProperty('--gut', ((state.spreadOn && fxlActive()) ? Math.max(sm.gutter, 48) : sm.gutter)+'px');
   rs.setProperty('--pad-y', my+'px');
   const so = el('sizeOut');
   if(so) so.textContent = es.toFixed(1) + 'px' + (settings.auto ? ' (Auto)' : '');
@@ -2621,7 +2671,8 @@ function buildCSS(){
     settings.bionic + '|' + settings.guide +
     '|' + settings.pageMarginTop + '|' + settings.pageMarginBottom +
     '|' + Math.round(spreadMetrics().gutter/2) + '|' + (settings.pageOrnaments ? 1 : 0) +
-    '|' + (state.spreadOn ? Math.round(effWidth()/2) : 0);
+    '|' + (state.spreadOn ? Math.round(effWidth()/2) : 0) +
+    '|' + (fxlActive() ? 'x' : 'r');   // the cache is global — FXL books bake a different leaf rule
   if(hash === _cssHash) return _cssCache;
   _cssHash = hash;
   Dbg.log('CSS', 'bake', { slot: state.spreadOn ? Math.round(((el('viewer')||{getBoundingClientRect:()=>({width:0})}).getBoundingClientRect().width) / 2) : 0, spread: !!state.spreadOn });
@@ -2707,7 +2758,8 @@ b.fio-b{font-weight:700;}
 .fio-hl{border-radius:2px;-webkit-box-decoration-break:clone;box-decoration-break:clone;cursor:pointer;}
 ${dropCapCss}
 ${indentCss}
-html body{padding:${pgTe}px ${pgS}px ${pgBe}px ${pgS}px !important;}
+/* FXL pages are design-sized canvases — app padding would overflow them. */
+html body{padding:${fxlActive() ? '0' : `${pgTe}px ${pgS}px ${pgBe}px ${pgS}px`} !important;}
 /* page corner art: fixed spans pinned to the page viewport corners — the
    grand set shows on the chapter's opening page (.opening on the wrapper,
    driven by the relocation page state); the small fleuron shows on every
@@ -2769,15 +2821,27 @@ ${state.spreadOn ? (() => {
      which can disagree with the clamped stage. */
   const v0 = el('viewer');
   const slot = v0 ? Math.round(v0.getBoundingClientRect().width / 2) : 0;
-  return slot > 0 ? `
-/* The transparent gradient is load-bearing: with html's background-color
-   alone transparent, CSS canvas propagation would repaint the WHOLE iframe
-   viewport with the body's paper (both halves). A background-image — even a
-   fully transparent one — blocks propagation, so the canvas stays clear on
-   the left half (the desk shows through) while the shifted body paints only
-   the right half. */
-html.folio-first-leaf{background:transparent linear-gradient(transparent,transparent) !important;}
-html.folio-first-leaf body{transform:translateX(${slot}px) !important;}` : '';
+  if(!(slot > 0)) return '';
+  /* The transparent gradient is load-bearing: with html's background-color
+     alone transparent, CSS canvas propagation would repaint the WHOLE iframe
+     viewport with the body's paper (both halves). A background-image — even a
+     fully transparent one — blocks propagation, so the canvas stays clear on
+     the left half (the desk shows through) while the shifted body paints only
+     the right half. */
+  let css = `
+html.folio-first-leaf{background:transparent linear-gradient(transparent,transparent) !important;}`;
+  if(!fxlActive()){
+    /* Reflowable books slide the whole body one page-slot right. FXL must
+       NOT: epub.js's Contents.fit() drives the page scale through an inline
+       body transform, and a !important translateX here would flatten the
+       scale back to 1 — the cover renders at its design size (882×1202)
+       inside a slot-sized iframe and the title page paints empty. FXL gets
+       its cover-on-right from the page-spread-right nudge at unpack instead
+       (the view lands in the right slot natively). */
+    css += `
+html.folio-first-leaf body{transform:translateX(${slot}px) !important;}`;
+  }
+  return css;
 })() : ''}
 `;
   return _cssCache;
@@ -3484,6 +3548,7 @@ function resumeReading(){
 
 function effectiveSpread(){
   if(!state.book) return false;
+  if(fxlActive()) return settings.spread !== 'off';   // scans scale — the text-readability gate doesn't apply
   const sm = spreadMetrics();
   if(settings.spread==='on')  return sm.feasible;
   if(settings.spread==='auto')return sm.feasible;
@@ -3499,13 +3564,48 @@ function createRendition(opts={}){
     width:'100%', height:'100%', flow:'paginated',
     spread: spreadOn ? 'always' : 'none',
     minSpreadWidth: 1,
-    gap: sm.gutter,
+    gap: fxlActive() ? 0 : sm.gutter,
     manager:'default'
   });
   r.hooks.content.register(onContent);
   r.on('relocated', onRelocated);
   r.on('displayError', ()=>toast('That section could not be displayed'));
   try{ r.on('selected', cfiRange => { Highlights.lastCfi = cfiRange; }); }catch(e){}
+  /* FXL pairing: manager.display() pairs spreads natively — add(left) chains
+     handleNextPrePaginated, which appends the right page — EXCEPT when the
+     target IS a page-spread-right section (it early-returns on forceRight),
+     which then paints [paper | scan]. Wrap display so a right-page jump
+     displays its left partner instead; epub.js pairs the target itself. A
+     trailing center page (no left partner) keeps its solo spread. */
+  try{
+    let pairTries = 0;
+    const installPairFixup = () => {
+      try{
+        const mgr = r.manager;
+        if(!mgr){
+          if(++pairTries < 60) setTimeout(installPairFixup, 50);   // ~3s bound
+          return;
+        }
+        if(!mgr.display || mgr.__folioPairPatched) return;
+        mgr.__folioPairPatched = true;
+        const origDisplay = mgr.display.bind(mgr);
+        mgr.display = function(sec, e){
+          try{
+            const lay = mgr.layout;
+            if(lay && lay.name === 'pre-paginated' && lay.divisor === 2 && sec && sec.properties &&
+               (sec.properties || []).includes('page-spread-right')){
+              const prev = sec.prev ? sec.prev() : null;
+              if(prev && (prev.properties || []).includes('page-spread-left')){
+                return origDisplay(prev);   // the native chain appends sec itself
+              }
+            }
+          }catch(e1){}
+          return origDisplay(sec, e);
+        };
+      }catch(e){}
+    };
+    installPairFixup();
+  }catch(e){}
   if(opts.first){
     let hidden=false;
     const onceHide=async()=>{ if(hidden)return; hidden=true;
@@ -3567,6 +3667,19 @@ function ensureEpubUrlPatched(){
       if(t && Array.isArray(t.spine)){
         t.spine.forEach(item => { if(item) item.linear = 'yes'; });
       }
+      // FXL cover-on-right: the opening-leaf design reads [desk | cover], but
+      // epub.js places a center/none first section in the LEFT slot (forceRight
+      // fires only on page-spread-right). Nudge an unclaimed first section into
+      // the right slot; a left-declared cover keeps its position.
+      try{
+        if(t && t.metadata && t.metadata.layout === 'pre-paginated' && Array.isArray(t.spine) && t.spine.length && t.spine[0]){
+          const f0 = t.spine[0];
+          if(!Array.isArray(f0.properties)) f0.properties = f0.properties ? String(f0.properties).trim().split(/\s+/) : [];
+          if(!f0.properties.includes('page-spread-left') && !f0.properties.includes('page-spread-right')){
+            f0.properties.push('page-spread-right');
+          }
+        }
+      }catch(e){}
       if(t && !t.coverPath && t.manifest){
         for(const k in t.manifest){
           const it = t.manifest[k];
@@ -3649,6 +3762,51 @@ async function sanitizeEpubEntities(buf){
   if(typeof JSZip === 'undefined' || !buf) return buf;
   try{
     const zip = await JSZip.loadAsync(buf);
+    /* Fixed-layout detection, piggybacked on this pass (it already opens the
+       zip): OPF rendition:layout=pre-paginated + the FIRST spine item's
+       viewport meta give the page aspect for FXL stage sizing. Runs before
+       ePub() parses anything, so createRendition sizes the stage right on the
+       first paint (no post-open resize). */
+    try{
+      FolioFXL = null;
+      const contFile = zip.file('META-INF/container.xml');
+      const contText = contFile ? await contFile.async('string') : '';
+      const opfPath = (contText.match(/full-path\s*=\s*"([^"]+)"/) || [])[1];
+      const opfName = opfPath || Object.keys(zip.files).find(n => /\.opf$/i.test(n));
+      if(opfName && zip.file(opfName)){
+        const opf = await zip.file(opfName).async('string');
+        if(/<meta[^>]*property\s*=\s*["']rendition:layout["'][^>]*>\s*pre-paginated/i.test(opf)){
+          FolioFXL = { layout: 'pre-paginated', pageW: 0, pageH: 0 };
+          // first spine itemref → manifest item → href → viewport meta
+          const refM = opf.match(/<itemref[^>]*idref\s*=\s*["']([^"']+)["'][^>]*>/i);
+          const refId = refM ? refM[1] : null;
+          if(refId){
+            const itemTags = opf.match(/<item\s[^>]*>/gi) || [];
+            const hit = itemTags.find(tag => ((tag.match(/id\s*=\s*["']([^"']+)["']/i) || [])[1]) === refId);
+            const href = hit ? (hit.match(/href\s*=\s*["']([^"']+)["']/i) || [])[1] : null;
+            if(href){
+              const base = opfName.replace(/[^/]*$/, '');
+              const parts = (base + href).split('/');
+              const stack = [];
+              for(const p of parts){ if(p === '..') stack.pop(); else if(p !== '.') stack.push(p); }
+              const docName = stack.join('/');
+              const docFile = zip.file(docName) || zip.file(decodeURIComponent(docName));
+              if(docFile){
+                const head = (await docFile.async('string')).slice(0, 4096);
+                const vp = head.match(/<meta[^>]*name\s*=\s*["']viewport["'][^>]*>/i);
+                const vpC = vp ? (vp[0].match(/content\s*=\s*["']([^"']*)["']/i) || [])[1] || '' : '';
+                const mW = /width\s*=\s*"?(\d+(?:\.\d+)?)/i.exec(vpC);
+                const mH = /height\s*=\s*"?(\d+(?:\.\d+)?)/i.exec(vpC);
+                if(mW && mH && parseFloat(mW[1]) > 0 && parseFloat(mH[1]) > 0){
+                  FolioFXL.pageW = parseFloat(mW[1]);
+                  FolioFXL.pageH = parseFloat(mH[1]);
+                }
+              }
+            }
+          }
+        }
+      }
+    }catch(eFxl){ FolioFXL = null; }
     let dirty = false;
     const names = Object.keys(zip.files).filter(n =>
       !zip.files[n].dir && /\.(xhtml|html|htm|xml|opf|ncx)$/i.test(n));
@@ -3742,6 +3900,7 @@ async function openBuffer(buf, titleHint, filePath, targetCfi, opts){
     ensureEpubUrlPatched();
     autoThemeTick();
     const isUrl = !!(opts && opts.url);
+    FolioFXL = null;   // per-open detection; url opens re-detect at first onContent
     if(!isUrl && buf){ try{ buf = await sanitizeEpubEntities(buf); }catch(e){} }
     const book = isUrl ? ePub(opts.url) : ePub(buf);
     state.book = book;
@@ -4505,6 +4664,21 @@ function onContent(contents){
   }catch(e){}
   // Normalize full-height image-only chapters (cover, titlepage, frontispiece, back cover)
   try{ normalizeImageOnlyDoc(d); }catch(eImg){}
+  // FXL fallback: url-based opens skip the sanitize scan, so the page aspect
+  // lands here from the first section's viewport meta — one stage re-fit.
+  try{
+    if(fxlActive() && (!FolioFXL || !(FolioFXL.pageW > 0))){
+      const vm = d.querySelector('meta[name="viewport"]');
+      const vpC = vm ? String(vm.getAttribute('content') || '') : '';
+      const mW = /width\s*=\s*"?(\d+(?:\.\d+)?)/i.exec(vpC);
+      const mH = /height\s*=\s*"?(\d+(?:\.\d+)?)/i.exec(vpC);
+      if(mW && mH && parseFloat(mW[1]) > 0 && parseFloat(mH[1]) > 0){
+        FolioFXL = { layout: 'pre-paginated', pageW: parseFloat(mW[1]), pageH: parseFloat(mH[1]) };
+        applyFit();
+        Dbg.log('GEO', 'fxl aspect', { pageW: FolioFXL.pageW, pageH: FolioFXL.pageH });
+      }
+    }
+  }catch(eFxl){}
   // Book-on-table opening leaf: mark the FIRST section immediately, BEFORE
   // pagination and first paint — a class landing at the relocation's cold
   // pass lets a few unshifted frames paint first (user-visible flicker on
