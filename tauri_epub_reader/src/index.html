@@ -2709,7 +2709,7 @@ function buildCSS(){
    text's top. When the app's drop-caps feature owns the paragraph, those
    spans are marked (markPublisherDropcaps) and neutralized here, so the
    app's ::first-letter below renders the drop cap instead. */
-[data-folio-pub-dropcap]{float:none !important;font-size:100% !important;margin:0 !important;padding:0 !important;
+[data-folio-pub-dropcap]{float:none !important;position:static !important;font-size:100% !important;margin:0 !important;padding:0 !important;
   line-height:inherit !important;display:inline !important;}
 body > p:first-of-type::first-letter,
 section > p:first-of-type::first-letter,
@@ -2797,8 +2797,15 @@ img,svg,video,canvas{max-width:100% !important;height:auto !important;}
    probe: one 1897px box in a 734px column). Pagination requires
    fragmentation: unwrap scroll containers around tables and let rows flow
    across pages; wide tables are capped to the column instead. */
-div:has(table){overflow-x:visible !important;overflow-y:visible !important;}
+div:has(table),div:has(pre){overflow-x:visible !important;overflow-y:visible !important;}
 table{max-width:100% !important;break-inside:auto !important;page-break-inside:auto !important;}
+/* Same monolith family for code blocks: a <pre> styled overflow-x:auto (or
+   wrapped in one) taller than the column clips everything past the page
+   edge. There is no horizontal-scroll UX inside a paginated column, so the
+   only correct rendering is wrapped code — pre-wrap keeps the height honest
+   and lets the block fragment like ordinary content. */
+pre{white-space:pre-wrap !important;overflow-wrap:break-word !important;word-break:break-word !important;
+  overflow-x:visible !important;overflow-y:visible !important;max-width:100% !important;}
 ::selection{background:${t.sel};color:${t.ink};}
 b.fio-b{font-weight:700;}
 ::highlight(tts-hl){background:${rgba(t.accent,.28)};color:inherit;}
@@ -4533,9 +4540,13 @@ function markPublisherDropcaps(d){
     if(!cs || !csP) return;
     const fs = parseFloat(cs.fontSize) || 0;
     const pfs = parseFloat(csP.fontSize) || 16;
-    if(cs.cssFloat !== 'none' && fs > pfs * 1.4){
+    // Drop caps come in two publisher flavors: floated spans and absolutely
+    // positioned ones — both hand-tuned to the publisher's font metrics and
+    // both out-styled by nothing under the app's forced font stack.
+    const positioned = cs.cssFloat !== 'none' || cs.position === 'absolute' || cs.position === 'fixed';
+    if(positioned && fs > pfs * 1.4){
       kid.dataset.folioPubDropcap = '1';
-      Dbg.log('CSS', 'pub-dropcap', { cls: kid.className && String(kid.className).slice(0, 30), fs: Math.round(fs) });
+      Dbg.log('CSS', 'pub-dropcap', { cls: kid.className && String(kid.className).slice(0, 30), fs: Math.round(fs), pos: cs.position });
     }
   });
 }

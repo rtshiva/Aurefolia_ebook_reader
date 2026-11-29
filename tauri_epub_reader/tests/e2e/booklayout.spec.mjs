@@ -300,3 +300,107 @@ test('TBL1 scroll-container table wrappers fragment instead of clipping rows', a
   expect(r.rowCols, 'rows fragment across more than one page column').toBeGreaterThanOrEqual(2);
   expect(r.dyn, 'unwrap rule armed').toContain('div:has(table)');
 });
+
+// TBL2: the same monolith mechanism for code blocks — a <pre> styled
+// overflow-x:auto taller than the column clips everything past the page
+// edge (no horizontal-scroll UX exists inside a paginated column, so
+// wrapping is the only correct rendering).
+test('TBL2 code blocks wrap and fragment instead of clipping at the column', async ({ page }) => {
+  const longLine = 'const total = items.map((item) => item.price * item.quantity).reduce((acc, value) => acc + value, 0); // and a trailing comment that keeps the line far beyond one column width';
+  const lines = Array.from({ length: 24 }, (_, i) => `line ${i + 1}: ${longLine}`).join('\n');
+  const files = [
+    ['mimetype', 'application/epub+zip'],
+    ['META-INF/container.xml',
+      '<?xml version="1.0" encoding="utf-8"?>\n' +
+      '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">\n' +
+      '  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>\n' +
+      '</container>'],
+    ['OEBPS/style.css', '.code{overflow-x:auto;background:#eee;}'],
+    ['OEBPS/ch0.xhtml',
+      '<?xml version="1.0" encoding="utf-8"?>\n' +
+      '<!DOCTYPE html>\n<html xmlns="http://www.w3.org/1999/xhtml"><head>' +
+      '<link href="style.css" rel="stylesheet" type="text/css"/></head><body>' +
+      '<p>Intro paragraph before the code listing with enough words to fill space in the column.</p>' +
+      '<pre class="code">' + lines + '</pre>' +
+      '<p>Trailing paragraph after the code listing.</p>' +
+      '</body></html>'],
+    ['OEBPS/content.opf',
+      '<?xml version="1.0" encoding="utf-8"?>\n' +
+      '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bid">\n' +
+      '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">\n' +
+      '<dc:identifier id="bid">urn:folio:test:tbl2</dc:identifier>\n' +
+      '<dc:title>TBL2 Code Test</dc:title><dc:language>en</dc:language>\n' +
+      '</metadata>\n' +
+      '<manifest><item id="c0" href="ch0.xhtml" media-type="application/xhtml+xml"/>' +
+      '<item id="css" href="style.css" media-type="text/css"/></manifest>\n' +
+      '<spine><itemref idref="c0"/></spine>\n</package>'],
+  ];
+  const buf = Buffer.from(zipStore(files));
+  await page.setInputFiles('#file', { name: 'tbl2.epub', mimeType: 'application/epub+zip', buffer: buf });
+  await page.waitForFunction(() => document.body.classList.contains('state-reading'), null, { timeout: 15000 });
+  await page.waitForTimeout(900);
+  const r = await page.evaluate(() => {
+    const d = [...document.querySelectorAll('#viewer iframe')]
+      .map(f => f.contentDocument).find(Boolean);
+    const pre = d.querySelector('pre.code');
+    const cs = getComputedStyle(pre);
+    // a range over the whole listing: fragmented pre paints boxes at several column x positions
+    const rg = d.createRange();
+    rg.selectNodeContents(pre);
+    const xs = [...new Set([...rg.getClientRects()].map(q => Math.round(q.x / 100) * 100))];
+    return { overflowX: cs.overflowX, whiteSpace: cs.whiteSpace, fragCols: xs.length,
+             dyn: d.getElementById('folio-dyn').textContent };
+  });
+  expect(r.overflowX, 'pre no longer a scroll container').toBe('visible');
+  expect(r.whiteSpace, 'long code lines wrap so the height is honest').toBe('pre-wrap');
+  expect(r.fragCols, 'listing fragments across more than one page column').toBeGreaterThanOrEqual(2);
+  expect(r.dyn, 'pre unwrap rules armed').toContain('white-space:pre-wrap');
+});
+
+// DCL2: the other publisher drop-cap flavor — absolutely positioned letters.
+test('DCL2 absolute-positioned publisher drop caps are neutralized too', async ({ page }) => {
+  const files = [
+    ['mimetype', 'application/epub+zip'],
+    ['META-INF/container.xml',
+      '<?xml version="1.0" encoding="utf-8"?>\n' +
+      '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">\n' +
+      '  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>\n' +
+      '</container>'],
+    ['OEBPS/style.css', '.dropcap{font-size:290%;position:absolute;left:-0.1em;top:-0.55em;}'],
+    ['OEBPS/ch0.xhtml',
+      '<?xml version="1.0" encoding="utf-8"?>\n' +
+      '<!DOCTYPE html>\n<html xmlns="http://www.w3.org/1999/xhtml"><head>' +
+      '<link href="style.css" rel="stylesheet" type="text/css"/></head><body>' +
+      '<p class="noindent"><span class="dropcap">I</span>t was a bright cold day in April, and the clocks were striking thirteen. The hallway smelled of boiled cabbage and old rag mats.</p>' +
+      '</body></html>'],
+    ['OEBPS/content.opf',
+      '<?xml version="1.0" encoding="utf-8"?>\n' +
+      '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bid">\n' +
+      '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">\n' +
+      '<dc:identifier id="bid">urn:folio:test:dcl2</dc:identifier>\n' +
+      '<dc:title>DCL2 Test</dc:title><dc:language>en</dc:language>\n' +
+      '</metadata>\n' +
+      '<manifest><item id="c0" href="ch0.xhtml" media-type="application/xhtml+xml"/>' +
+      '<item id="css" href="style.css" media-type="text/css"/></manifest>\n' +
+      '<spine><itemref idref="c0"/></spine>\n</package>'],
+  ];
+  const buf = Buffer.from(zipStore(files));
+  await page.setInputFiles('#file', { name: 'dcl2.epub', mimeType: 'application/epub+zip', buffer: buf });
+  await page.waitForFunction(() => document.body.classList.contains('state-reading'), null, { timeout: 15000 });
+  await page.waitForTimeout(900);
+  await page.evaluate(() => { settings.dropCaps = true; save(); refreshCSS(); });
+  await page.waitForTimeout(600);
+  const r = await page.evaluate(() => {
+    const d = [...document.querySelectorAll('#viewer iframe')]
+      .map(f => f.contentDocument).find(Boolean);
+    const p = d.querySelector('body > p:first-of-type, section > p:first-of-type, article > p:first-of-type, div > p:first-of-type');
+    const kid = p.firstElementChild;
+    const cs = getComputedStyle(p, '::first-letter');
+    return { marked: !!kid.dataset.folioPubDropcap, pos: getComputedStyle(kid).position,
+             il: cs.initialLetter, fs: getComputedStyle(kid).fontSize };
+  });
+  expect(r.marked, 'absolute-positioned drop letter detected').toBe(true);
+  expect(r.pos, 'span neutralized to static inline').toBe('static');
+  expect(r.il, 'engine-aligned initial-letter takes over').toBe('2');
+  expect(r.fs, 'publisher 290% size gone').not.toBe('290%');
+});
