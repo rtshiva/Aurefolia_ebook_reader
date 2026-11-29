@@ -227,15 +227,16 @@ test('DCL1 publisher drop-cap spans yield to the engine-aligned app drop cap', a
     const p = d.querySelector('body > p:first-of-type, section > p:first-of-type, article > p:first-of-type, div > p:first-of-type');
     const kid = p.firstElementChild;
     const cs = getComputedStyle(p, '::first-letter');
+    const pCs = getComputedStyle(p);
     return { float: getComputedStyle(kid).cssFloat, fs: getComputedStyle(kid).fontSize,
-             il: cs.initialLetter, cssFloatLetter: cs.cssFloat,
+             letterFs: cs.fontSize, letterLh: cs.lineHeight, paraLh: pCs.lineHeight, paraFs: pCs.fontSize,
              dyn: d.getElementById('folio-dyn').textContent };
   });
   expect(on.float, 'feature on: publisher span neutralized').toBe('none');
-  expect(on.il, 'engine-aligned initial-letter on the first letter').toBe('2');
+  const bh = parseFloat(on.paraLh) * 2;
+  expect(Math.abs(parseFloat(on.letterLh) - bh), 'float box = exactly the two line boxes').toBeLessThan(3);
+  expect(parseFloat(on.letterFs), 'letter ink-scaled to fill the two-line block').toBeGreaterThan(parseFloat(on.paraFs) * 2);
   expect(on.dyn, 'neutralization rule armed').toContain('[data-folio-pub-dropcap]');
-  expect(on.dyn, 'initial-letter branch present').toContain('initial-letter: 2');
-  expect(on.dyn, 'float fallback retained for engines without support').toContain('@supports not (initial-letter: 2)');
 });
 
 // TBL: table fragmentation. Publisher table wrappers set overflow-x:auto —
@@ -397,10 +398,9 @@ test('DCL2 absolute-positioned publisher drop caps are neutralized too', async (
     const kid = p.firstElementChild;
     const cs = getComputedStyle(p, '::first-letter');
     return { marked: !!kid.dataset.folioPubDropcap, pos: getComputedStyle(kid).position,
-             il: cs.initialLetter, fs: getComputedStyle(kid).fontSize };
+             letterFs: cs.fontSize, paraFs: getComputedStyle(p).fontSize };
   });
   expect(r.marked, 'absolute-positioned drop letter detected').toBe(true);
   expect(r.pos, 'span neutralized to static inline').toBe('static');
-  expect(r.il, 'engine-aligned initial-letter takes over').toBe('2');
-  expect(r.fs, 'publisher 290% size gone').not.toBe('290%');
+  expect(parseFloat(r.letterFs), 'app drop cap renders oversized (publisher 290% gone)').toBeGreaterThan(parseFloat(r.paraFs) * 2);
 });

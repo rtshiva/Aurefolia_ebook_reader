@@ -2671,6 +2671,70 @@ function applyFit(){
 
 /* ---------------- CSS injected into the book iframes ---------------- */
 let _cssCache = '', _cssHash = '';
+/* Drop-cap fill sizing (user request): the letter must span the FULL two
+   line boxes — top of line 1 to bottom of line 2 — not just the cap-aligned
+   span that initial-letter gives (which leaves the leading above line 1 and
+   below line 2 empty, reading as "letter smaller than the gap it sits in").
+   Cap heights are font-dependent, so CSS can't express the size: measure the
+   letter's ink height once per active font (canvas, after the woff2 loads)
+   and bake literal px values into folio-dyn — cached HTML and flip replays
+   carry the identical rule. Float box = exactly the two line boxes; the
+   ink-scaled font size fills it (±4% from glyph bearing, optically flush). */
+let _dcInk100 = 0;        // 'I' ink height at 100px / weight 700 / active stack
+let _dcInkFont = '';      // settings.font the measurement belongs to
+const _dcLoadedFamilies = new Set();
+function dcInkMeasure(){
+  if(_dcInkFont === settings.font && _dcInk100 > 0) return _dcInk100;
+  try{
+    const stack = (FONTS[settings.font] || FONTS.literata).stack;
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    ctx.font = '700 100px ' + stack;
+    const m = ctx.measureText('I');
+    const ink = (m.actualBoundingBoxAscent || 0) + (m.actualBoundingBoxDescent || 0);
+    if(ink > 10){ _dcInk100 = ink; _dcInkFont = settings.font; return ink; }
+  }catch(e){}
+  return 0;
+}
+function dcEnsureFontLoaded(){
+  try{
+    if(_dcLoadedFamilies.has(settings.font)) return;
+    _dcLoadedFamilies.add(settings.font);
+    const stack = (FONTS[settings.font] || FONTS.literata).stack;
+    const family = stack.split(',')[0].replace(/['"]/g, '').trim();
+    document.fonts.load('700 100px "' + family + '"')
+      .then(() => { if(_dcInkFont === settings.font){ _dcInk100 = 0; } refreshCSS(); })
+      .catch(() => {});
+  }catch(e){}
+}
+function dcDropcapRule(fs, lhRatio, stack){
+  dcEnsureFontLoaded();
+  const sel = `body > p:first-of-type::first-letter,
+section > p:first-of-type::first-letter,
+article > p:first-of-type::first-letter,
+div > p:first-of-type::first-letter`;
+  const core = `font-family:${stack} !important;`;
+  const ink = dcInkMeasure();
+  if(ink > 10){
+    // line-height of the opener paragraph in px (p font-size = 1rem = fs)
+    const bh = Math.round(fs * lhRatio * 2);                    // two line boxes
+    const dcFs = Math.round(200 * fs * lhRatio / ink);          // ink fills bh
+    return `${sel}{
+  font-size:${dcFs}px !important;
+  line-height:${bh}px !important;
+  float:left !important;
+  margin:0 0.1em 0 0 !important;
+  ${core}}`;
+  }
+  // pre-measurement fallback (woff2 still loading): engine-aligned cap if
+  // available, else the static float recipe
+  if(CSS && CSS.supports && CSS.supports('initial-letter', '2')){
+    return `@supports (initial-letter: 2) {
+${sel}{ initial-letter: 2 !important; margin: 0 !important; ${core}}}`;
+  }
+  return `${sel}{ font-size:3.1em !important; line-height:0.82 !important; float:left !important;
+  margin:0.08em 0.12em 0 0 !important; ${core}}`;
+}
 function buildCSS(){
   const thKey = effectiveThemeKey();
   const fs = effSize();
@@ -2683,7 +2747,8 @@ function buildCSS(){
     '|' + settings.pageMarginTop + '|' + settings.pageMarginBottom +
     '|' + Math.round(spreadMetrics().gutter/2) + '|' + (settings.pageOrnaments ? 1 : 0) +
     '|' + (state.spreadOn ? Math.round(effWidth()/2) : 0) +
-    '|' + (fxlActive() ? 'x' : 'r');   // the cache is global — FXL books bake a different leaf rule
+    '|' + (fxlActive() ? 'x' : 'r') +   // the cache is global — FXL books bake a different leaf rule
+    '|' + Math.round(_dcInk100);        // drop-cap fill size: rebake when the woff2 measurement lands
   if(hash === _cssHash) return _cssCache;
   _cssHash = hash;
   Dbg.log('CSS', 'bake', { slot: state.spreadOn ? Math.round(((el('viewer')||{getBoundingClientRect:()=>({width:0})}).getBoundingClientRect().width) / 2) : 0, spread: !!state.spreadOn });
@@ -2719,31 +2784,8 @@ div > p:first-of-type::first-letter {
   color: ${t.accent} !important;
   font-weight: 700 !important;
 }
-/* Engine-computed drop cap: initial-letter spans two lines and RAISES the
-   cap so the letter's top aligns with the first line's cap height (probe
-   measured: float recipe sat 4px low on the default Literata stack;
-   initial-letter is exact). The float recipe below stays only for engines
-   without initial-letter support. */
-@supports (initial-letter: 2) {
-  body > p:first-of-type::first-letter,
-  section > p:first-of-type::first-letter,
-  article > p:first-of-type::first-letter,
-  div > p:first-of-type::first-letter {
-    initial-letter: 2 !important;
-    margin: 0 !important;
-  }
-}
-@supports not (initial-letter: 2) {
-  body > p:first-of-type::first-letter,
-  section > p:first-of-type::first-letter,
-  article > p:first-of-type::first-letter,
-  div > p:first-of-type::first-letter {
-    font-size: 3.1em !important;
-    float: left !important;
-    line-height: 0.82 !important;
-    margin: 0.08em 0.12em 0 0 !important;
-  }
-}` : '';
+${dcDropcapRule(fs, effLineHeight(), stack)}`
+ : '';
 
   /* Classic book indent style: first-line indents instead of inter-paragraph
      gaps; openers after headings and pull-quotes stay flush. Container-first
