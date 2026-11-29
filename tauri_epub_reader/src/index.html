@@ -652,6 +652,17 @@ body.search-open #searchDrawer{transform:translateX(0);visibility:visible;}
 .recent-progress-fill{height:100%;background:var(--accent);border-radius:2px;}
 .recent-meta{font:500 10.5px var(--sans);color:var(--desk-meta);margin-top:4px;text-align:left;}
 .recent-chleft{font:500 10.5px var(--sans);color:color-mix(in srgb,var(--accent) 62%,var(--desk-meta));margin-top:2px;text-align:left;}
+/* Manual history removal (✕ over the cover): desk-dwelling tokens (never
+   page --ink/--muted), hidden until card hover or keyboard focus. */
+.recent-remove{position:absolute;top:6px;right:6px;z-index:4;width:22px;height:22px;padding:0;border-radius:7px;
+  border:1px solid color-mix(in srgb,var(--on-desk) 36%,transparent);
+  background:color-mix(in srgb,var(--desk) 74%,transparent);color:var(--on-desk);
+  font:600 11px/1 var(--sans);display:grid;place-items:center;cursor:pointer;
+  opacity:0;pointer-events:none;transform:translateY(-2px);
+  transition:opacity .15s ease,transform .15s ease,background .15s ease,color .15s ease;}
+.recent-card:hover .recent-remove,.recent-card:focus-within .recent-remove{opacity:1;pointer-events:auto;transform:none;}
+.recent-remove:hover{background:var(--ink);color:var(--page);border-color:var(--ink);}
+.recent-remove:focus-visible{outline:2px solid var(--accent);outline-offset:1px;}
 #scrim{position:fixed;inset:0;z-index:44;background:rgba(22,16,8,.34);opacity:0;pointer-events:none;transition:opacity .3s}
 #scrim.show{opacity:1;pointer-events:auto}
 #scrim.clear{background:transparent}
@@ -3681,7 +3692,7 @@ function ensureEpubUrlPatched(){
         }
       }catch(e){}
       if(t && !t.coverPath && t.manifest){
-        for(const k in t.manifest){
+        for(const k of Object.keys(t.manifest)){
           const it = t.manifest[k];
           if(!it) continue;
           const props = String(it.properties || '');
@@ -3693,7 +3704,7 @@ function ensureEpubUrlPatched(){
           }
         }
         if(!t.coverPath){
-          for(const k in t.manifest){
+          for(const k of Object.keys(t.manifest)){
             const it = t.manifest[k];
             if(!it) continue;
             const href = String(it.href || '');
@@ -6182,27 +6193,53 @@ function _flushRecentBook(){
     const keep = new Set(list.map(x => x.title));
     all.forEach(x => {
       if(keep.has(x.title)) return;
-      const t = x.title;
-      if(typeof StoreKV !== 'undefined' && StoreKV.del){
-        StoreKV.del('thumb:' + t);
-        if(x.thumbKey && x.thumbKey !== 'thumb:' + t) StoreKV.del(x.thumbKey);
-        StoreKV.del('typo:' + t);
-        StoreKV.del('bstat:' + t);
-        StoreKV.del('vocab:' + t);
-        StoreKV.del('folio-locs:' + t);
-        StoreKV.del('dict:' + t);
-        // pos family is keyed pos:<title>:<identifier> — sweep the mirror
-        // for that prefix (mem holds every hydrated key).
-        try{
-          const pre = 'pos:' + t + ':';
-          [...StoreKV.mem.keys()].forEach(k => { if(String(k).startsWith(pre)) StoreKV.del(k); });
-        }catch(e2){}
-      }
+      forgetBookRecords(x.title, x.thumbKey);
     });
   }catch(e){}
   try{ BookStorage.pruneExcept(list.map(x => x.title)); }catch(e){}
   BookStorage.updateProgress(title, pct, cfi);
   renderRecentShelf();
+}
+/* Per-book record sweep: drop every derived record for a title — thumbs
+   (~10-15 KB), folio-locs (one CFI per ~1000 chars), typo/bstat/vocab/dict
+   and the pos:/ctx/:fp family — keyed off the hydrated StoreKV mirror. */
+function forgetBookRecords(title, thumbKey){
+  if(typeof StoreKV === 'undefined' || !StoreKV.del) return;
+  StoreKV.del('thumb:' + title);
+  if(thumbKey && thumbKey !== 'thumb:' + title) StoreKV.del(thumbKey);
+  StoreKV.del('typo:' + title);
+  StoreKV.del('bstat:' + title);
+  StoreKV.del('vocab:' + title);
+  StoreKV.del('folio-locs:' + title);
+  StoreKV.del('dict:' + title);
+  // pos family is keyed pos:<title>:<identifier> — sweep the mirror
+  // for that prefix (mem holds every hydrated key).
+  try{
+    const pre = 'pos:' + title + ':';
+    [...StoreKV.mem.keys()].forEach(k => { if(String(k).startsWith(pre)) StoreKV.del(k); });
+  }catch(e2){}
+}
+/* Manual history removal (shelf card ✕): forget one book exactly the way
+   shelf eviction does — the record leaves folio-recents and every derived
+   per-book record is swept (forgetBookRecords) along with the cached buffer.
+   Reopening the file later starts a fresh history entry. */
+function forgetRecentBook(title){
+  if(!title) return;
+  // A just-closed book's debounced flush is still armed — if it fired after
+  // the removal it would resurrect the entry the user just deleted.
+  if(_recentPending && _recentPending.title === title){
+    _recentPending = null;
+    clearTimeout(_recentSaveTimer);
+  }
+  const all = getRecents();
+  const gone = all.find(x => x.title === title);
+  if(!gone) return;
+  const list = all.filter(x => x.title !== title);
+  try{ localStorage.setItem('folio-recents', JSON.stringify(list)); }catch(e){}
+  try{ forgetBookRecords(title, gone.thumbKey); }catch(e){}
+  try{ BookStorage.pruneExcept(list.map(x => x.title)); }catch(e){}
+  renderRecentShelf();
+  toast('Removed "' + title + '" from reading history');
 }
 // Cinematic open: the history card's cover art flies into the reader area
 // before the book loads. Skipped for reduced-motion or missing geometry.
@@ -6358,6 +6395,7 @@ function renderRecentShelf(){
   const recents = getRecents().slice(0, 4);
   if(!recents.length){
     shelf.style.display = 'none';
+    listEl.innerHTML = '';   // last removal: drop the stale card nodes, not just the strip
     return;
   }
   shelf.style.display = 'block';
@@ -6463,6 +6501,22 @@ function renderRecentShelf(){
     }
 
     card.appendChild(info);
+
+    // Manual history removal: a ✕ affordance over the cover, revealed on
+    // card hover or keyboard focus. It must NOT trigger the card's own
+    // open handler, so both events are stopped here.
+    const btnRemove = document.createElement('button');
+    btnRemove.type = 'button';
+    btnRemove.className = 'recent-remove';
+    btnRemove.textContent = '✕';
+    btnRemove.setAttribute('aria-label', 'Remove ' + (b.title || 'book') + ' from history');
+    btnRemove.addEventListener('click', e => {
+      e.stopPropagation();
+      e.preventDefault();
+      forgetRecentBook(b.title);
+    });
+    card.appendChild(btnRemove);
+
     card.setAttribute('tabindex', '0');
     card.setAttribute('role', 'button');
     card.setAttribute('aria-label', 'Open ' + (b.title || 'book'));
@@ -6528,6 +6582,7 @@ function renderRecentShelf(){
     };
     card.addEventListener('click', openCard);
     card.addEventListener('keydown', e => {
+      if(e.target === btnRemove) return;   // ✕ handles its own Enter/Space — bubbling here would open the book
       if(e.key === 'Enter' || e.key === ' '){
         e.preventDefault();
         openCard();

@@ -92,3 +92,88 @@ test('SHELF3 reading strip appends pages-till-next-ch. in the badge page numbers
   expect(strip2, 'final chapter -> no pages-till-next segment').not.toMatch(/till next ch\./);
   expect(strip2).not.toMatch(/ch\. ends this page/);
 });
+
+test('SHELF4 the ✕ affordance removes a book from history without opening it', async ({ page }) => {
+  await fresh(page);
+  await openDemoReady(page);
+  await page.waitForTimeout(700);
+  await page.evaluate(() => { closeBook(); goHome(); });   // flush the record, then show the landing
+  await page.locator('.recent-card').first().waitFor({ timeout: 9000 });
+
+  const card = page.locator('.recent-card').first();
+  const btn = card.locator('.recent-remove');
+  await expect(btn, 'one remove affordance per card').toHaveCount(1);
+  expect(await btn.getAttribute('aria-label')).toMatch(/^Remove .+ from history$/);
+  // desk-reveal contract: hidden until hover, shown on hover (pointer-events follow)
+  expect(parseFloat(await btn.evaluate(el => getComputedStyle(el).opacity))).toBe(0);
+  await card.hover();
+  await expect(btn).toHaveCSS('opacity', '1');
+
+  await btn.click();
+  await page.waitForFunction(
+    () => (JSON.parse(localStorage.getItem('folio-recents') || '[]')).length === 0,
+    null, { timeout: 9000 });
+  await expect(page.locator('.recent-card')).toBeHidden();
+  expect(await page.evaluate(() => document.body.classList.contains('state-reading')),
+    'the remove click must not trigger the card\'s open handler').toBe(false);
+  await expect(page.locator('#toast')).toContainText('Removed');
+  await expect(page.locator('#toast')).toContainText('from reading history');
+});
+
+test('SHELF5 removal sweeps per-book records and the cached buffer', async ({ page }) => {
+  await fresh(page);
+  await openDemoReady(page);
+  await page.waitForTimeout(700);
+  await page.evaluate(() => { closeBook(); goHome(); });
+  await page.locator('.recent-card').first().waitFor({ timeout: 9000 });
+
+  // Guarantee every record family exists for the demo title before removal.
+  await page.evaluate(async () => {
+    StoreKV.set('thumb:The Time Machine', 'data:image/png;base64,AAA');
+    StoreKV.set('folio-locs:The Time Machine', { title: 'The Time Machine', total: 3, locations: ['a', 'b', 'c'] });
+    StoreKV.set('typo:The Time Machine', { a: 1 });
+    StoreKV.set('pos:The Time Machine:test', { cfi: 'epubcfi(x)' });
+    await BookStorage.saveBook({ title: 'The Time Machine', buffer: new ArrayBuffer(16) });
+  });
+
+  const card = page.locator('.recent-card').first();
+  await card.hover();
+  await card.locator('.recent-remove').click();
+  await page.waitForFunction(
+    () => (JSON.parse(localStorage.getItem('folio-recents') || '[]')).length === 0,
+    null, { timeout: 9000 });
+  await page.waitForTimeout(400); // fire-and-forget IDB deletes
+
+  const st = await page.evaluate(async () => ({
+    thumb: StoreKV.get('thumb:The Time Machine') || null,
+    locs: StoreKV.get('folio-locs:The Time Machine') || null,
+    typo: StoreKV.get('typo:The Time Machine') || null,
+    pos: StoreKV.get('pos:The Time Machine:test') || null,
+    book: await BookStorage.getBook('The Time Machine'),
+  }));
+  expect(st.thumb, 'cover thumb swept').toBeNull();
+  expect(st.locs, 'locations cache swept').toBeNull();
+  expect(st.typo, 'typography prefs swept').toBeNull();
+  expect(st.pos, 'position records swept').toBeNull();
+  expect(st.book, 'cached buffer pruned').toBeFalsy();
+});
+
+test('SHELF6 the remove affordance is keyboard-operable and the last removal hides the shelf', async ({ page }) => {
+  await fresh(page);
+  await openDemoReady(page);
+  await page.waitForTimeout(700);
+  await page.evaluate(() => { closeBook(); goHome(); });
+  await page.locator('.recent-card').first().waitFor({ timeout: 9000 });
+
+  const btn = page.locator('.recent-card').first().locator('.recent-remove');
+  await btn.focus();
+  await expect(btn).toHaveCSS('opacity', '1');   // focus-within reveals it
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(
+    () => (JSON.parse(localStorage.getItem('folio-recents') || '[]')).length === 0,
+    null, { timeout: 9000 });
+  // Last entry gone: the whole shelf collapses (display:none), not an empty strip.
+  await expect(page.locator('.recent-card')).toHaveCount(0);
+  expect(await page.evaluate(() => document.getElementById('recentShelf').style.display))
+    .toBe('none');
+});

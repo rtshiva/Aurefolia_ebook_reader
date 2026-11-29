@@ -115,8 +115,29 @@ export default [
         ...globals.node,
         ...globals.browser,
         // App globals referenced inside page.evaluate() by the repo-level
-        // Playwright scripts (packaged-smoke, run-tts-benchmarks):
+        // Playwright scripts (packaged-smoke, run-tts-benchmarks) and the
+        // e2e specs. These are script-scope lets/consts in src/index.html —
+        // NOT window properties — so evaluate callbacks are the only way
+        // specs touch them, and no-undef would otherwise false-positive.
         state: 'readonly',
+        settings: 'readonly',
+        StoreKV: 'readonly',
+        BookStorage: 'readonly',
+        Dbg: 'readonly',
+        LocEngine: 'readonly',
+        pageCache: 'readonly',
+        Highlights: 'readonly',
+        NavHistory: 'readonly',
+        EdgeStacks: 'readonly',
+        chNavIdx: 'readonly',
+        tocItems: 'readonly',
+        chLabelNext: 'readonly',
+        jumpToTocIndex: 'readonly',
+        applySpread: 'readonly',
+        renderRecentShelf: 'readonly',
+        closeBook: 'readonly',
+        goHome: 'readonly',
+        turn: 'readonly',
         ort: 'readonly',
         KittenRunner: 'readonly',
         TTS: 'readonly',
