@@ -4645,8 +4645,122 @@ function wireSelection(contents){
   d.addEventListener('keyup',e=>{ if(e.shiftKey) onSel(); });
   d.addEventListener('pointerdown',()=>hideSelBar());
 }
+/* Cross-file fragment jump: rendition.display("file#anchor") resolves the
+   SECTION but lands at its top — epub.js drops the hash once spine.get()
+   matches — so resolve the anchor element's text-terminal CFI from the
+   section document and display THAT (the technique jumpToTocIndex uses;
+   element-terminal CFIs don't relocate reliably). Returns true when a CFI
+   jump was issued. */
+async function displaySectionAnchor(base, frag){
+  if(!state.rendition || !state.book || !state.book.spine) return false;
+  let sec = state.book.spine.get(base);
+  if(!sec && Array.isArray(state.book.spine.spineItems)){
+    const baseName = String(base).split('/').pop();
+    sec = state.book.spine.spineItems.find(s => String(s.href || '').split('/').pop().split('#')[0] === baseName);
+  }
+  if(!sec) return false;
+  // sec.load() resolves with a wrapper; the Document lands on the section.
+  if(!sec.document) await sec.load(state.book.load.bind(state.book));
+  const doc = sec.document;
+  const anchor = doc && doc.getElementById ? doc.getElementById(frag) : null;
+  if(!anchor || !sec.cfiFromElement) return false;
+  let targetCfi = null;
+  try{
+    let tn = null;
+    if(doc.createTreeWalker){
+      const w = doc.createTreeWalker(anchor, 4 /* NodeFilter.SHOW_TEXT */);
+      tn = w.nextNode();
+    }
+    if(tn){
+      const r = doc.createRange();
+      r.setStart(tn, 0);
+      r.setEnd(tn, 0);
+      targetCfi = sec.cfiFromRange ? sec.cfiFromRange(r) : null;
+    }
+  }catch(e){}
+  if(!targetCfi){
+    try{ targetCfi = sec.cfiFromElement(anchor) + '/1:0'; }catch(e){}
+  }
+  if(!targetCfi) return false;
+  // Listen BEFORE navigating: relocated fires during display(), so a
+  // listener registered afterwards would always burn its whole timeout
+  // (~1.5s stall on every fragment jump).
+  const settled = nextRelocated(1500);
+  await state.rendition.display(targetCfi);
+  // The relocated handler may run against a pre-pagination location (end
+  // not yet computed) and under-resolve; re-run once the view has settled.
+  await settled;
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  // A cross-FILE CFI display renders the section but can land at its head
+  // (fresh sections are positioned at their start by the fold pipeline).
+  // The section is open now, so a second display rides the same-section
+  // seek path, which does honor the CFI.
+  try{ await state.rendition.display(targetCfi); }catch(_){}
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  return true;
+}
+/* Book-internal link display: links inside a chapter resolve against THAT
+   document, but rendition.display() looks the target up verbatim in
+   spineByHref — no ./ ../ or subdir handling. Books whose OPF sits above
+   their content (Calibre root content.opf + OEBPS/*.xhtml, or OEBPS/text/
+   layouts) never matched and every in-book link died silently in epub.js's
+   "No Section Found". Resolve against the open section's spine href and
+   keep it only when it lands on a real spine item. */
+async function displayBookHref(rawHref, d){
+  if(!state.rendition) return;
+  let target = rawHref;
+  let sameFileAnchor = '';
+  try{
+    const curLoc = state.rendition.currentLocation();
+    const curHref = curLoc && curLoc.start ? curLoc.start.href : '';
+    if(curHref && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawHref)){
+      const resolved = resolveRelativePath(curHref, rawHref).replace(/^\/+/, '');
+      const hi = resolved.indexOf('#');
+      const base = hi >= 0 ? resolved.slice(0, hi) : resolved;
+      if(hi >= 0 && base === curHref){
+        // "samefile.xhtml#anchor" written out in full — same semantics as a
+        // bare "#anchor" (display() would no-op on the already-open section).
+        sameFileAnchor = decodeURIComponent(resolved.slice(hi + 1));
+      } else if(state.book && state.book.spine && state.book.spine.get(resolved)){
+        target = resolved;
+      }
+    }
+  }catch(_){}
+  if(sameFileAnchor){
+    try{
+      const t = d.getElementById(sameFileAnchor);
+      if(t){ try{ t.scrollIntoView({ behavior:'smooth' }); }catch(_){ try{ t.scrollIntoView(); }catch(__){} } }
+    }catch(_){}
+    return;
+  }
+  try{
+    const curLoc = state.rendition.currentLocation();
+    NavHistory.push(curLoc && curLoc.start ? curLoc.start.cfi : state.currentCfi, el('pageBadge') ? el('pageBadge').textContent : '', el('chapter') ? el('chapter').textContent : '');
+  }catch(_){}
+  const hi = target.indexOf('#');
+  if(hi >= 0){
+    try{
+      if(await displaySectionAnchor(target.slice(0, hi), target.slice(hi + 1))) return;
+    }catch(_){}
+  }
+  try{ state.rendition.display(target).catch(()=>{}); }catch(_){}
+}
 function wireContents(contents){
   const d=contents.document;
+  // epub.js's Contents wiring installs an onclick PROPERTY on every internal
+  // anchor that emits LINK_CLICKED with a path it resolved against the
+  // document's <base> tag — absent in our srcdoc frames — so it emits the
+  // bare relative href and rendition.display() dies in epub.js's "No
+  // Section Found", racing the corrected jump in the delegated handler
+  // below. Kill the properties; our handler owns book links. The capture
+  // listener re-clears anything epub.js wires after this point (re-renders).
+  try{ d.querySelectorAll('a[href]').forEach(elm=>{ elm.onclick = null; }); }catch(_){}
+  d.addEventListener('click', e => {
+    try{
+      const t = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+      if(t && t.onclick) t.onclick = null;
+    }catch(_){}
+  }, { capture: true });
   wireSelection(contents);
   // F1/F6 pointer tracking lives here too: moves over the page target the
   // chapter document, not the shell window.
@@ -4714,7 +4828,19 @@ function wireContents(contents){
           return;
         }
 
-        // Parse URL relative to document baseURI
+        // Book-internal navigation: scheme-less hrefs are relative INSIDE the
+        // book ("ch2.xhtml", "../text/ch2.xhtml") and must never be parsed
+        // against this app's own baseURI — an srcdoc chapter frame inherits
+        // the APP's URL, so "ch2.xhtml" resolved to http://<app-origin>/
+        // ch2.xhtml and was mis-routed to the external branch (web: junk
+        // tab; packaged: system browser). Protocol-relative "//host/…"
+        // hrefs keep the external path below.
+        if(!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawHref) && !rawHref.startsWith('//')){
+          displayBookHref(rawHref, d);
+          return;
+        }
+
+        // Parse URL relative to document baseURI (schemeful hrefs only)
         let parsed;
         try{ parsed = new URL(rawHref, d.baseURI); }catch(_){ return; }
 
@@ -4734,15 +4860,9 @@ function wireContents(contents){
           return;
         }
 
-        // Internal chapter navigation / folio-cache
-        if(parsed.protocol === 'folio-cache:' || parsed.hostname === 'folio-cache.localhost' || parsed.protocol === 'blob:' || !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawHref)){
-          if(state.rendition){
-            try{
-              const curLoc = state.rendition.currentLocation();
-              NavHistory.push(curLoc && curLoc.start ? curLoc.start.cfi : state.currentCfi, el('pageBadge') ? el('pageBadge').textContent : '', el('chapter') ? el('chapter').textContent : '');
-            }catch(_){}
-            try{ state.rendition.display(rawHref).catch(()=>{}); }catch(_){}
-          }
+        // Internal chapter navigation / folio-cache (absolute book URLs)
+        if(parsed.protocol === 'folio-cache:' || parsed.hostname === 'folio-cache.localhost' || parsed.protocol === 'blob:'){
+          displayBookHref(rawHref, d);
           return;
         }
 
@@ -12720,52 +12840,10 @@ async function jumpToTocIndex(idx){
   let jumped = false;
   try{
     if(frag && state.book && state.book.spine){
-      let sec = state.book.spine.get(base);
-      if(!sec && Array.isArray(state.book.spine.spineItems)){
-        const baseName = base.split('/').pop();
-        sec = state.book.spine.spineItems.find(s => String(s.href || '').split('/').pop().split('#')[0] === baseName);
-      }
-      if(sec){
-        // sec.load() resolves with a wrapper; the Document lands on the
-        // section itself.
-        if(!sec.document) await sec.load(state.book.load.bind(state.book));
-        const doc = sec.document;
-        const anchor = doc && doc.getElementById ? doc.getElementById(frag) : null;
-        // Element-terminal CFIs don't relocate an already-open section;
-        // build one with a text terminal (as the rail-seek CFIs carry).
-        if(anchor && sec.cfiFromElement){
-          let targetCfi = null;
-          try{
-            let tn = null;
-            if(doc.createTreeWalker){
-              const w = doc.createTreeWalker(anchor, 4 /* NodeFilter.SHOW_TEXT */);
-              tn = w.nextNode();
-            }
-            if(tn){
-              const r = doc.createRange();
-              r.setStart(tn, 0);
-              r.setEnd(tn, 0);
-              targetCfi = sec.cfiFromRange ? sec.cfiFromRange(r) : null;
-            }
-          }catch(e){}
-          if(!targetCfi){
-            try{ targetCfi = sec.cfiFromElement(anchor) + '/1:0'; }catch(e){}
-          }
-          if(targetCfi){
-            // Listen BEFORE navigating: relocated fires during display(), so
-            // a listener registered afterwards would always burn its whole
-            // timeout (~1.5s stall on every fragment jump).
-            const settled = nextRelocated(1500);
-            await state.rendition.display(targetCfi);
-            // The relocated handler may run against a pre-pagination
-            // location (end not yet computed) and under-resolve; re-run
-            // once the view has settled.
-            await settled;
-            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-            jumped = true;
-          }
-        }
-      }
+      // Shared with in-book link targets: display("file#anchor") resolves
+      // the section but lands at its top, so anchor jumps ride a
+      // text-terminal CFI built from the section document.
+      jumped = await displaySectionAnchor(base, frag);
     }
     if(!jumped){
       await state.rendition.display(href);
