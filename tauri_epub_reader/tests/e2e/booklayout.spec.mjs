@@ -171,7 +171,7 @@ test('BL10 opening leaf shift: single-page mode renders unshifted', async ({ pag
 // drop-caps feature on, publisher spans are marked + neutralized and the
 // engine-aligned ::first-letter (initial-letter: 2) renders the cap instead;
 // with the feature off the publisher's own design renders untouched.
-test('DCL1 publisher drop-cap spans yield to the engine-aligned app drop cap', async ({ page }) => {
+function buildDclEpub() {
   const files = [
     ['mimetype', 'application/epub+zip'],
     ['META-INF/container.xml',
@@ -199,24 +199,35 @@ test('DCL1 publisher drop-cap spans yield to the engine-aligned app drop cap', a
       '<manifest><item id="c0" href="ch0.xhtml" media-type="application/xhtml+xml"/>' +
       '<item id="css" href="style.css" media-type="text/css"/></manifest>\n' +
       '<spine><itemref idref="c0"/></spine>\n</package>'],
-  ];
-  const buf = Buffer.from(zipStore(files));
+    ];
+  return Buffer.from(zipStore(files));
+}
+
+test('DCL1 publisher drop-cap spans yield to the engine-aligned app drop cap', async ({ page }) => {
+  const buf = buildDclEpub();
   await page.setInputFiles('#file', { name: 'dcl.epub', mimeType: 'application/epub+zip', buffer: buf });
   await page.waitForFunction(() => document.body.classList.contains('state-reading'), null, { timeout: 15000 });
   await page.waitForTimeout(900);
 
-  // Feature OFF (default): the publisher's own drop cap renders untouched.
+  // Feature OFF (default): the publisher span is STILL neutralized and the
+  // letter re-rendered ink-colored — the publisher's hand-tuned cap misaligns
+  // under the app's forced font metrics regardless of the setting.
   const off = await page.evaluate(() => {
     const d = [...document.querySelectorAll('#viewer iframe')]
       .map(f => f.contentDocument).find(Boolean);
     const p = d.querySelector('body > p:first-of-type, section > p:first-of-type, article > p:first-of-type, div > p:first-of-type');
     const kid = p.firstElementChild;
+    const cs = getComputedStyle(p, '::first-letter');
     return { marked: !!kid.dataset.folioPubDropcap, float: getComputedStyle(kid).cssFloat,
+             hasClass: d.documentElement.classList.contains('folio-has-pub-dropcap'),
+             letterFs: cs.fontSize, paraFs: getComputedStyle(p).fontSize,
              dyn: d.getElementById('folio-dyn').textContent };
   });
-  expect(off.marked, 'span marked inertly even with the feature off').toBe(true);
-  expect(off.float, 'feature off: publisher float survives').toBe('left');
-  expect(off.dyn, 'feature off: no neutralization rule armed').not.toContain('[data-folio-pub-dropcap]');
+  expect(off.marked, 'span marked even with the feature off').toBe(true);
+  expect(off.float, 'feature off: publisher span still neutralized').toBe('none');
+  expect(off.hasClass, 'doc class arms the scoped rule').toBe(true);
+  expect(off.dyn, 'scoped ink-colored rule armed').toContain('html.folio-has-pub-dropcap body > p:first-of-type::first-letter');
+  expect(parseFloat(off.letterFs), 'letter renders oversized (aligned, ink-colored)').toBeGreaterThan(parseFloat(off.paraFs) * 2);
 
   // Feature ON: span neutralized, ::first-letter carries initial-letter.
   await page.evaluate(() => { settings.dropCaps = true; save(); refreshCSS(); });

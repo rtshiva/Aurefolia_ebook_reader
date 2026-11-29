@@ -2675,65 +2675,35 @@ let _cssCache = '', _cssHash = '';
    line boxes — top of line 1 to bottom of line 2 — not just the cap-aligned
    span that initial-letter gives (which leaves the leading above line 1 and
    below line 2 empty, reading as "letter smaller than the gap it sits in").
-   Cap heights are font-dependent, so CSS can't express the size: measure the
-   letter's ink height once per active font (canvas, after the woff2 loads)
-   and bake literal px values into folio-dyn — cached HTML and flip replays
-   carry the identical rule. Float box = exactly the two line boxes; the
-   ink-scaled font size fills it (±4% from glyph bearing, optically flush). */
-let _dcInk100 = 0;        // 'I' ink height at 100px / weight 700 / active stack
-let _dcInkFont = '';      // settings.font the measurement belongs to
-const _dcLoadedFamilies = new Set();
-function dcInkMeasure(){
-  if(_dcInkFont === settings.font && _dcInk100 > 0) return _dcInk100;
-  try{
-    const stack = (FONTS[settings.font] || FONTS.literata).stack;
-    const canvas = document.createElement('canvas');
-    const ctx = canvas.getContext('2d');
-    ctx.font = '700 100px ' + stack;
-    const m = ctx.measureText('I');
-    const ink = (m.actualBoundingBoxAscent || 0) + (m.actualBoundingBoxDescent || 0);
-    if(ink > 10){ _dcInk100 = ink; _dcInkFont = settings.font; return ink; }
-  }catch(e){}
-  return 0;
-}
-function dcEnsureFontLoaded(){
-  try{
-    if(_dcLoadedFamilies.has(settings.font)) return;
-    _dcLoadedFamilies.add(settings.font);
-    const stack = (FONTS[settings.font] || FONTS.literata).stack;
-    const family = stack.split(',')[0].replace(/['"]/g, '').trim();
-    document.fonts.load('700 100px "' + family + '"')
-      .then(() => { if(_dcInkFont === settings.font){ _dcInk100 = 0; } refreshCSS(); })
-      .catch(() => {});
-  }catch(e){}
-}
-function dcDropcapRule(fs, lhRatio, stack){
-  dcEnsureFontLoaded();
-  const sel = `body > p:first-of-type::first-letter,
-section > p:first-of-type::first-letter,
-article > p:first-of-type::first-letter,
-div > p:first-of-type::first-letter`;
-  const core = `font-family:${stack} !important;`;
-  const ink = dcInkMeasure();
-  if(ink > 10){
-    // line-height of the opener paragraph in px (p font-size = 1rem = fs)
-    const bh = Math.round(fs * lhRatio * 2);                    // two line boxes
-    const dcFs = Math.round(200 * fs * lhRatio / ink);          // ink fills bh
-    return `${sel}{
+   The cap-height ratio is font-dependent, so the size is derived from a
+   measured table for the vendored fonts (canvas ink of 'I' at 100px /
+   weight 700: Literata .70, Atkinson .67, Lexend .70, OpenDyslexic .85 —
+   measured 2026-11-29). A runtime canvas measurement proved fragile (it
+   raced the woff2 load and silently fell back); the vendored faces never
+   change, so constants are deterministic. Float box = exactly the two line
+   boxes; the ink-scaled font size fills it (±4% glyph bearing, optically
+   flush). Unknown font keys fall back to the serif-ish 0.72. */
+const DC_CAP_RATIO = { literata: 0.70, atkinson: 0.67, lexend: 0.70, opendyslexic: 0.85 };
+const DC_SELECTORS = [
+  'body > p:first-of-type::first-letter',
+  'section > p:first-of-type::first-letter',
+  'article > p:first-of-type::first-letter',
+  'div > p:first-of-type::first-letter'
+];
+function dcDropcapRule(fs, lhRatio, stack, scope, color){
+  const cap = DC_CAP_RATIO[settings.font] || 0.72;
+  const bh = Math.round(fs * lhRatio * 2);                    // two line boxes
+  const dcFs = Math.round(2 * fs * lhRatio / cap);            // ink fills bh
+  const sel = DC_SELECTORS.map(s => (scope || '') + s).join(',\n');
+  return `${sel}{
   font-size:${dcFs}px !important;
   line-height:${bh}px !important;
   float:left !important;
   margin:0 0.1em 0 0 !important;
-  ${core}}`;
-  }
-  // pre-measurement fallback (woff2 still loading): engine-aligned cap if
-  // available, else the static float recipe
-  if(CSS && CSS.supports && CSS.supports('initial-letter', '2')){
-    return `@supports (initial-letter: 2) {
-${sel}{ initial-letter: 2 !important; margin: 0 !important; ${core}}}`;
-  }
-  return `${sel}{ font-size:3.1em !important; line-height:0.82 !important; float:left !important;
-  margin:0.08em 0.12em 0 0 !important; ${core}}`;
+  font-family:${stack} !important;
+  color:${color} !important;
+  font-weight:700 !important;
+}`;
 }
 function buildCSS(){
   const thKey = effectiveThemeKey();
@@ -2747,8 +2717,7 @@ function buildCSS(){
     '|' + settings.pageMarginTop + '|' + settings.pageMarginBottom +
     '|' + Math.round(spreadMetrics().gutter/2) + '|' + (settings.pageOrnaments ? 1 : 0) +
     '|' + (state.spreadOn ? Math.round(effWidth()/2) : 0) +
-    '|' + (fxlActive() ? 'x' : 'r') +   // the cache is global — FXL books bake a different leaf rule
-    '|' + Math.round(_dcInk100);        // drop-cap fill size: rebake when the woff2 measurement lands
+    '|' + (fxlActive() ? 'x' : 'r');   // the cache is global — FXL books bake a different leaf rule
   if(hash === _cssHash) return _cssCache;
   _cssHash = hash;
   Dbg.log('CSS', 'bake', { slot: state.spreadOn ? Math.round(((el('viewer')||{getBoundingClientRect:()=>({width:0})}).getBoundingClientRect().width) / 2) : 0, spread: !!state.spreadOn });
@@ -2767,25 +2736,21 @@ function buildCSS(){
   const ornBand = settings.pageOrnaments ? 72 : 0;
   const pgTe = Math.max(pgT, ornBand);
   const pgBe = Math.max(pgB, ornBand);
-  const dropCapCss = settings.dropCaps ? `
-/* Publisher drop caps: books ship their own floated first-letter spans
-   (.dropcap etc.) tuned to THEIR font metrics — under the app's forced font
-   stack the hand-tuned margins land the cap visibly below the neighbouring
-   text's top. When the app's drop-caps feature owns the paragraph, those
-   spans are marked (markPublisherDropcaps) and neutralized here, so the
-   app's ::first-letter below renders the drop cap instead. */
+  const dropCapCss = `
+/* Publisher drop caps: books ship their own floated/positioned first-letter
+   spans (.dropcap etc.) tuned to THEIR font metrics — under the app's forced
+   font stack the hand-tuned margins land the cap visibly below the
+   neighbouring text's top, REGARDLESS of the user's drop-caps setting (the
+   setting only decides whether the app CREATES caps for plain books). So the
+   spans are marked (markPublisherDropcaps) and neutralized ALWAYS, and the
+   app re-renders the letter: accent-colored under the feature, ink-colored
+   (publisher-faithful) without it — scoped to marked docs via the
+   folio-has-pub-dropcap html class. */
 [data-folio-pub-dropcap]{float:none !important;position:static !important;font-size:100% !important;margin:0 !important;padding:0 !important;
   line-height:inherit !important;display:inline !important;}
-body > p:first-of-type::first-letter,
-section > p:first-of-type::first-letter,
-article > p:first-of-type::first-letter,
-div > p:first-of-type::first-letter {
-  font-family: ${stack} !important;
-  color: ${t.accent} !important;
-  font-weight: 700 !important;
-}
-${dcDropcapRule(fs, effLineHeight(), stack)}`
- : '';
+${settings.dropCaps
+  ? dcDropcapRule(fs, effLineHeight(), stack, '', t.accent)
+  : dcDropcapRule(fs, effLineHeight(), stack, 'html.folio-has-pub-dropcap ', t.ink)}`;
 
   /* Classic book indent style: first-line indents instead of inter-paragraph
      gaps; openers after headings and pull-quotes stay flush. Container-first
@@ -4588,6 +4553,9 @@ function markPublisherDropcaps(d){
     const positioned = cs.cssFloat !== 'none' || cs.position === 'absolute' || cs.position === 'fixed';
     if(positioned && fs > pfs * 1.4){
       kid.dataset.folioPubDropcap = '1';
+      // per-doc arm: buildCSS scopes the re-render rule to this class, so
+      // docs without publisher caps never get first-letter sizing
+      d.documentElement.classList.add('folio-has-pub-dropcap');
       Dbg.log('CSS', 'pub-dropcap', { cls: kid.className && String(kid.className).slice(0, 30), fs: Math.round(fs), pos: cs.position });
     }
   });
