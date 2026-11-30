@@ -1890,6 +1890,7 @@ function isSafeImageUrl(url){
   if(typeof url !== 'string') return false;
   // Strip control chars and whitespace to prevent scheme bypasses
   const clean = url.replace(/[\u0000-\u0020]/g, '').trim();
+  if(/^\/\//.test(clean)) return false;
   return /^(data:image\/(png|jpeg|jpg|webp|gif|svg\+xml);base64,|blob:|folio-cache:\/\/|http:\/\/folio-cache\.localhost\/|https:\/\/|\.\/|\/)/i.test(clean);
 }
 
@@ -1906,7 +1907,7 @@ function sanitizeDomNode(root){
       }
       // Strip control chars and whitespace to prevent obfuscated scheme bypasses (e.g. java\tscript:)
       const val = attr.value.replace(/[\u0000-\u0020]/g, '').toLowerCase();
-      if(name.startsWith('on') || val.startsWith('javascript:') || val.startsWith('vbscript:') || val.startsWith('data:text/html')){
+      if(name.startsWith('on') || val.startsWith('javascript:') || val.startsWith('vbscript:') || val.startsWith('data:text/html') || val.startsWith('data:application/xhtml+xml') || val.startsWith('data:image/svg+xml')){
         el.removeAttribute(attr.name);
       }
     }
@@ -1938,8 +1939,8 @@ function sanitizeDomNode(root){
 
 function isSafeStylesheetUrl(href){
   if(!href || typeof href !== 'string') return false;
-  const h = href.trim();
-  if(/^(javascript:|vbscript:|data:text\/html)/i.test(h)) return false;
+  const h = href.replace(/[\u0000-\u0020]/g, '').trim();
+  if(/^(javascript:|vbscript:|data:text\/html|data:application\/xhtml\+xml|data:image\/svg\+xml)/i.test(h)) return false;
   if(/^\/\//.test(h)) return false;
   if(/^(blob:|folio-cache:|data:text\/css)/i.test(h)) return true;
   if(!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(h)) return true; // relative path
@@ -1979,9 +1980,10 @@ function sanitizeChapterHtml(rawHtml){
       const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, null);
       let node = walker.currentNode;
       while(node){
-        if(FORBIDDEN_TAGS.includes(node.nodeName)){
+        const upperName = String(node.nodeName || '').toUpperCase();
+        if(FORBIDDEN_TAGS.includes(upperName)){
           removeNodes.push(node);
-        } else if(node.nodeName === 'LINK'){
+        } else if(upperName === 'LINK'){
           const rel = (node.getAttribute('rel') || '').toLowerCase().trim();
           const href = (node.getAttribute('href') || '').trim();
           if(rel !== 'stylesheet' || !isSafeStylesheetUrl(href)){
@@ -1994,12 +1996,12 @@ function sanitizeChapterHtml(rawHtml){
               const attr = node.attributes[i];
               const name = attr.name.toLowerCase();
               const val = attr.value.replace(/[\u0000-\u0020]/g, '').toLowerCase();
-              if(name.startsWith('on') || val.startsWith('javascript:') || val.startsWith('vbscript:') || val.startsWith('data:text/html')){
+              if(name.startsWith('on') || val.startsWith('javascript:') || val.startsWith('vbscript:') || val.startsWith('data:text/html') || val.startsWith('data:application/xhtml+xml') || val.startsWith('data:image/svg+xml')){
                 node.removeAttribute(attr.name);
               }
             }
           }
-          if(node.nodeName === 'TEMPLATE' && node.content) sanitizeRoot(node.content);
+          if(upperName === 'TEMPLATE' && node.content) sanitizeRoot(node.content);
         }
         node = walker.nextNode();
       }
@@ -2217,7 +2219,8 @@ function validateSettings(){
     'literata':'literata', 'atkinson hyperlegible':'atkinson', 'atkinson':'atkinson',
     'lexend':'lexend', 'opendyslexic':'opendyslexic', 'open dyslexic':'opendyslexic'
   };
-  const normalised = fontAliases[legacyFont] || (FONTS[legacyFont] ? legacyFont : 'literata');
+  const knownFonts = { literata:1, atkinson:1, lexend:1, opendyslexic:1 };
+  const normalised = fontAliases[legacyFont] || (knownFonts[legacyFont] ? legacyFont : 'literata');
   if(settings.font !== normalised) settings.font = normalised;
 }
 let saveT=null;
@@ -2456,7 +2459,7 @@ function effWordSpacing(){
   return settings.wsAuto ? calcTypographicHarmony().word : settings.word;
 }
 function effMarginVertical(){
-  return settings.marginAuto ? calcTypographicHarmony().marginVertical : (settings.marginVertical || 28);
+  return settings.marginAuto ? calcTypographicHarmony().marginVertical : (settings.marginVertical ?? 28);
 }
 
 /* ---------------- the fit engine ----------------
@@ -2492,8 +2495,8 @@ function fxlSlotH(fallback){
 function fitInfo(){
   const m = settings.measure;
   const padX = clamp(innerWidth*0.05, 24, 48);
-  const w = innerWidth - padX*2;
-  const h = innerHeight - 150;
+  const w = Math.max(100, innerWidth - padX*2);
+  const h = Math.max(100, innerHeight - 150);
   const fs = Math.round( clamp(Math.min(w/m, 700/m, h/26), 17, 23) *10 )/10;
   if(fxlActive()){
     /* FXL: the page IS the layout — the stage follows the book's page aspect
@@ -3072,6 +3075,7 @@ const StoreKV = {
       // copy — keep it and re-persist instead of letting hydration clobber.
       if(this.mem.has(k)){ this.idbPut(k, this.mem.get(k)); continue; }
       const val = await this.idbGet(k);
+      if(this.mem.has(k)){ this.idbPut(k, this.mem.get(k)); continue; }
       if(this.validShape(k, val)) this.mem.set(k, val);
     }
   },
@@ -3317,9 +3321,15 @@ const BookStorage = {
     try{
       const db = await this.getDB();
       return new Promise((resolve, reject) => {
-        const tx = db.transaction(this.STORE_NAME, 'readwrite');
+        const stores = db.objectStoreNames.contains(this.SEARCH_STORE)
+          ? [this.STORE_NAME, this.SEARCH_STORE]
+          : [this.STORE_NAME];
+        const tx = db.transaction(stores, 'readwrite');
         const store = tx.objectStore(this.STORE_NAME);
         const req = store.delete(title);
+        if(db.objectStoreNames.contains(this.SEARCH_STORE)){
+          try{ tx.objectStore(this.SEARCH_STORE).delete(title); }catch(e){}
+        }
         req.onsuccess = () => resolve(true);
         req.onerror = () => resolve(false);
       });
@@ -3816,7 +3826,7 @@ const FOLIO_ENTITIES = {
   mdash:8212, lsquo:8216, rsquo:8217, sbquo:8218, ldquo:8220, rdquo:8221,
   bdquo:8222, dagger:8224, Dagger:8225, bull:8226, hellip:8230,
   permil:8240, prime:8242, Prime:8243, lsaquo:8249, rsaquo:8250,
-  oline:8254, frasl:8260, euro:8364, trade:8482, larr:8592, rarr:8594, darr:8593,
+  oline:8254, frasl:8260, euro:8364, trade:8482, larr:8592, uarr:8593, rarr:8594, darr:8595,
   harr:8596, crarr:8629, minus:8722, radic:8730, infin:8734, asymp:8776,
   ne:8800, le:8804, ge:8805, sdot:8901, loz:9674, spades:9824,
   clubs:9827, hearts:9829, diams:9830
@@ -4353,10 +4363,12 @@ function syncVineSpace(){
   try{
     const v = el('viewer').getBoundingClientRect();
     const wrapH = el('wrap').getBoundingClientRect().height - 16;
+    if(wrapH <= 1) return;
     // Desk margin runs to the gilt frame (8px outside the viewer box) where
     // the gilt column's edge must land.
     const fit = margin => Math.max(0.34, Math.min(1, (margin - 14 - 2) / (0.3 * wrapH)));
     const f = Math.min(fit(v.left - 8), fit(innerWidth - v.right - 8));
+    if(!Number.isFinite(f)) return;
     // State hook: body.vine-tight marks "columns are below full height"
     // (styling/debugging hook; the shrink itself rides --vine-h).
     body.classList.toggle('vine-tight', f < 0.999);
@@ -5103,7 +5115,7 @@ function wireContents(contents){
   // Image lightbox + same-document footnote popups (EPUB3 noterefs) + external link interception.
   d.addEventListener('click', e => {
     try{
-      const a = e.target.closest && e.target.closest('a');
+      const a = e.target.closest && e.target.closest('a[href]');
       if(a){
         e.preventDefault(); e.stopPropagation();
         const rawHref = (a.getAttribute('href') || '').trim();
@@ -5121,7 +5133,8 @@ function wireContents(contents){
 
         // Internal footnote or same-doc anchor navigation
         if(rawHref.startsWith('#')){
-          const id = decodeURIComponent(rawHref.slice(1));
+          let id = rawHref.slice(1);
+          try{ id = decodeURIComponent(id); }catch(_){}
           const rel = (a.getAttribute('epub:type') || a.getAttribute('role') || a.getAttribute('rel') || '').toLowerCase();
           const isNoteRef = /(^|\s)(noteref|doc-noteref|footnote)(\s|$)/.test(rel) || /(^|\s)(noteref|footnote)(-ref)?(\s|$)/i.test(a.className || '') || /^(fn|note|footnote)/i.test(id);
           let t = null;
@@ -5223,7 +5236,6 @@ function bionifyDoc(doc){
   // text after them into the replay — visible mixed-weight text mid-flip.
   const syncCount=Math.min(nodes.length, 120);
   for(let i=0; i<syncCount; i++) processNode(nodes[i]);
-  for(let i=0; i<syncCount; i++) processNode(nodes[i]);
   if(nodes.length <= syncCount) return Promise.resolve();
   return new Promise((done) => {
     let idx = syncCount;
@@ -5323,9 +5335,9 @@ const BgJobs = {
       for(const exec of held){ if(this.current) this.queued.push(exec); else exec(); }
     }
   },
-  run(tag, fn){
+  run(tag, fn, onCancel){
     this.cancel(tag);
-    const job = { tag, cancelled: false };
+    const job = { tag, cancelled: false, onCancel };
     const exec = () => {
       this.current = job;
       Promise.resolve()
@@ -5338,14 +5350,21 @@ const BgJobs = {
         });
     };
     exec.tag = tag;
+    exec.onCancel = onCancel;
     if(this.paused){ this.deferred.push(exec); return; }
     if(this.current) this.queued.push(exec);
     else exec();
   },
   cancel(tag){
     if(this.current && this.current.tag === tag) this.current.cancelled = true;
-    this.queued = this.queued.filter((e) => e.tag !== tag);
-    this.deferred = this.deferred.filter((e) => e.tag !== tag);
+    this.queued = this.queued.filter((e) => {
+      if(e.tag === tag){ if(e.onCancel) try{ e.onCancel(); }catch(_){} return false; }
+      return true;
+    });
+    this.deferred = this.deferred.filter((e) => {
+      if(e.tag === tag){ if(e.onCancel) try{ e.onCancel(); }catch(_){} return false; }
+      return true;
+    });
   }
 };
 
@@ -5471,7 +5490,7 @@ const LocEngine = {
         const w = this.wantTitle; this.wantTitle = null;
         if(w) this.ensure(w);
       }
-    });
+    }, () => { this.genBusy = false; });
   },
 
   /* Re-render progress chrome once global paging becomes available. */
@@ -7411,6 +7430,7 @@ const Highlights = {
   hidePop(){
     const p = el('hlPop');
     if(p){ p.hidden = true; p.innerHTML = ''; }
+    this._popId = null;
     // Every openPop installs an outside-click closer; teardown must remove
     // it or closers stack up when the popup closes without an outside
     // pointerdown (Save note, Delete, Esc, closePanels, closeBook).
@@ -7425,6 +7445,8 @@ const Highlights = {
 
     // Capture the unsaved note BEFORE the rebuild — the textarea is the
     // only place an in-progress note lives.
+    const prevId = this._popId;
+    this._popId = id;
     const prevTa = p.querySelector('textarea');
     p.innerHTML = '';
 
@@ -7448,8 +7470,8 @@ const Highlights = {
     const ta = document.createElement('textarea');
     ta.placeholder = 'Add a note…';
     // prevTa (captured before the rebuild above) carries over what the user
-    // typed but had not saved yet.
-    ta.value = h.note || (prevTa ? prevTa.value : '');
+    // typed but had not saved yet when clicking a color dot on the same highlight.
+    ta.value = (prevId === id && prevTa) ? prevTa.value : (h.note || '');
     p.appendChild(ta);
 
     const row = document.createElement('div');
@@ -7489,7 +7511,9 @@ const Highlights = {
     };
     if(this._popCloser) document.removeEventListener('pointerdown', this._popCloser, true);
     this._popCloser = close;
-    setTimeout(() => document.addEventListener('pointerdown', close, true), 0);
+    setTimeout(() => {
+      if(this._popCloser === close) document.addEventListener('pointerdown', close, true);
+    }, 0);
   }
 };
 addEventListener('pointerdown', e => { Highlights.lastPtr.x = e.clientX; Highlights.lastPtr.y = e.clientY; }, { passive:true });
@@ -8072,12 +8096,15 @@ class PageCacheManager {
     if (spineIndex < 0 || spineIndex >= state.book.spine.length) return;
     if (this.chapterTexts.has(spineIndex) || this.preloadingSpines.has(spineIndex)) return;
 
+    const ownerBook = state.book;
     this.preloadingSpines.add(spineIndex);
     const doLoad = async () => {
       try {
-        const item = state.book.spine.get(spineIndex);
+        if (state.book !== ownerBook) return;
+        const item = ownerBook.spine.get(spineIndex);
         if (item && item.load) {
-          const doc = await item.load(state.book.load.bind(state.book));
+          const doc = await item.load(ownerBook.load.bind(ownerBook));
+          if (state.book !== ownerBook) return;
           // epub.js resolves load() with a wrapper; the Document lands on
           // the section itself (same quirk jumpToTocIndex works around).
           const sectionDoc = (item && item.document) || doc;
@@ -8143,6 +8170,7 @@ class PageCacheManager {
                   }catch(eCssLoad){}
                 }
               }catch(ePreloadInline){}
+              if (state.book !== ownerBook) return;
               const cleanHtml = '<!DOCTYPE html>' + sanitizeChapterHtml(sectionDoc.documentElement.outerHTML);
               this.chapterHtmls.set(spineIndex, cleanHtml);
               // Feature 6: pre-render the neighbor chapter off-screen — fonts,
@@ -9330,6 +9358,10 @@ class TurnGestureController {
     // state.turning is intentionally NOT a guard here: clicks landing mid-turn
     // must still reach handleClick so turn() queues them (turnQueue), matching
     // the button/keyboard paths. Drags are blocked separately in onPointerMove.
+    if(!this.active && this.pointerId !== null && this.startTime && (performance.now() - this.startTime > 1500)) {
+      this.pointerId = null;
+      this.startTime = 0;
+    }
     if(!state.rendition || state.recreating || this.active || this.pointerId !== null) return;
     if(e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
     const tag = (e.target && e.target.tagName) || '';
@@ -9900,7 +9932,20 @@ const KittenRunner = {
         }
       }
     };
-    this.worker.onerror = (err) => { console.warn('TTS Worker error:', err); };
+    this.worker.onerror = (err) => {
+      console.warn('TTS Worker error:', err);
+      const e = new Error((err && err.message) ? err.message : 'TTS Worker error');
+      for (const [, cb] of this._pending) {
+        try { cb.reject(e); } catch(_) {}
+      }
+      this._pending.clear();
+      if (this._initReject) {
+        const rej = this._initReject;
+        this._initReject = null;
+        this.loadP = null;
+        try { rej(e); } catch(_) {}
+      }
+    };
     return this.worker;
   },
   async install(onProgress){
@@ -9932,13 +9977,17 @@ const KittenRunner = {
     }
 
     if(this._workerReady) return true;
+    if(this.loadP) return this.loadP;
     this.installPct = 0;
     if(typeof onProgress === 'function') onProgress(0);
     const worker = this._getWorker();
-    return new Promise((resolve, reject) => {
+    this.loadP = new Promise((resolve, reject) => {
+      this._initReject = reject;
       const handler = (e) => {
         if(e.data && e.data.type === 'INIT_DONE'){
           worker.removeEventListener('message', handler);
+          this._initReject = null;
+          this.loadP = null;
           this._workerReady = true;
           this.installed = true;
           this.installPct = 100;
@@ -9947,6 +9996,8 @@ const KittenRunner = {
           resolve(true);
         } else if(e.data && e.data.type === 'INIT_FAIL'){
           worker.removeEventListener('message', handler);
+          this._initReject = null;
+          this.loadP = null;
           this.installPct = -1;
           reject(new Error(e.data.error));
         }
@@ -9954,6 +10005,7 @@ const KittenRunner = {
       worker.addEventListener('message', handler);
       worker.postMessage({ type: 'INIT' });
     });
+    return this.loadP;
   },
   async generate(text, voice, rate, runId, chunkId){
     if(runId && runId < this._activeRunId) return null;
@@ -10073,18 +10125,19 @@ const TTS = {
   _pageErrors: new Map(),     // chunk -> consecutive synth errors this page
   _prerender: false,          // throughput guard engaged for this page
   _waitForChunk(gi, gu){
+    clearTimeout(this._waitPollT);
     const patience = this.ttsPatienceMs();
     const setStat = (s, color) => { const b = el('voiceStatusBadge'); if(b && this.engine === 'kitten'){ b.textContent = s; if(color) b.style.color = color; } };
     setStat('● voice is warming…');
     const t0 = Date.now();
     const poll = () => {
-      if(this.gen !== gu || this.stopped || !this.active) return;
+      if(this.gen !== gu || this.stopped || !this.active || (!this._genP.has(gi) && this.pcmCache.has(gi))) return;
       if(Date.now() - t0 >= patience){
         // Cheap liveness probe: initialized engine + live backend.
         const alive = KittenRunner.ready() && (KittenRunner.getActiveBackend() !== 'native-ort' || !!KittenRunner._nativeTTS || KittenRunner._workerReady);
         if(alive){
           setStat('● still synthesising…');   // latency never demotes — keep waiting
-          setTimeout(poll, 2000);
+          this._waitPollT = setTimeout(poll, 2000);
           return;
         }
         setStat('✕ kitten engine dead', '#c0392b');
@@ -10092,9 +10145,9 @@ const TTS = {
         this.tt('ENGINE_FALLBACK', { reason: 'liveness-probe-dead after ' + patience + 'ms' });
         return;
       }
-      setTimeout(poll, 400);
+      this._waitPollT = setTimeout(poll, 400);
     };
-    if(patience > 0) setTimeout(poll, Math.min(patience, 400));
+    if(patience > 0) this._waitPollT = setTimeout(poll, Math.min(patience, 400));
   },
 
   getProfile(){
@@ -10253,8 +10306,8 @@ const TTS = {
   async prerenderPage(gu){
     try{
       const total = this.groups ? this.groups.length : 0;
-      for(let idx = this.gi; idx < total; idx++){
-        if(this.gen !== gu || this.stopped || !this.active) return;
+      for(let idx = this.gi + 1; idx < total; idx++){
+        if(this.gen !== gu || this.stopped || !this.active || this.paused) return;
         if(!this.pcmCache.has(idx) && !this._genP.has(idx)){
           this._startedGroups.delete(idx);   // pre-render retries failed groups too
           await this.synthesizeGroup(idx, gu);
@@ -10425,7 +10478,7 @@ const TTS = {
     if(!state.rendition){ toast('Open a book to start read aloud'); return; }
     this.active = true; this.paused = false; this.stopped = false;
     setTtsKeepAwake(true);   // hold the display awake until pause/stop
-    this.gen++; this.si = 0;
+    const startGen = ++this.gen; this.si = 0;
     // Sentence collection is async — -/=/V during it would speakNext into
     // stale/empty sents (spurious auto-advance). Restarts skip while set;
     // the in-flight load picks the new rate/voice up at speak time.
@@ -10441,6 +10494,7 @@ const TTS = {
     if(this.engine === 'kitten' && !KittenRunner.installed){
       toast('Installing Kitten neural voices (~92 MB, once)…');
       try{ await this.kittenInstall(); }catch(e){ this.stop(true); toast('Kitten install failed: ' + ((e && e.message) ? e.message.slice(0, 120) : 'unknown error')); return; }
+      if(this.gen !== startGen || this.stopped || !this.active) return;
     } else {
       toast('Read aloud on: ' + this.engineLabel() + ' · V switches voice · - / = speed');
     }
@@ -10453,6 +10507,7 @@ const TTS = {
         this.tt('SYNTH_READY', { latencyMs: performance.now() - t0, reason: 'prewarm' });
         if(!wav || wav.byteLength <= 44) this.tt('ERROR', { reason: 'prewarm produced no audio' });
       }catch(e){ this.tt('ERROR', { reason: 'prewarm failed: ' + ((e && e.message) || '').slice(0, 60) }); }
+      if(this.gen !== startGen || this.stopped || !this.active) return;
     }
     this.loadPageAndSpeak();
   },
@@ -10581,6 +10636,9 @@ const TTS = {
     toast('Read aloud engine: ' + (eng === 'kitten' ? 'Kitten neural' : 'System voices'));
     if(this.active && !this.paused && !this._loading){
       this.gen++;
+      clearTimeout(this.gapT);
+      try{ KittenRunner.cancel(this.gen); }catch(err){}
+      this._pageEngine = (this.ttsPolicy() === 'kitten-first') ? eng : null;
       this.clearPcm();
       this.stopWav();
       try{ speechSynthesis.cancel(); }catch(err){}
@@ -11291,7 +11349,7 @@ const TTS = {
   },
 
   speakWebSpeech(sent, gu){
-    if(this.stopped || !this.active || this.paused) return;
+    if(this.gen !== gu || this.stopped || !this.active || this.paused) return;
     /* Legacy 'fastest' policy logs a fallback per sentence (the racing
        pattern). On a kitten-first page that was DEMOTED (hard failure), the
        demotion was already traced once — per-sentence entries would
@@ -11309,7 +11367,13 @@ const TTS = {
         toast('No system speech voices available. Install the Kitten neural voices from Settings → Read aloud.');
       };
       let done = false;
-      const onVoices = () => { if(done) return; done = true; clearTimeout(t); if(voicesNow()) this.speakWebSpeech(sent, gu2); else failMute(); };
+      const onVoices = () => {
+        if(done) return;
+        done = true;
+        clearTimeout(t);
+        try{ speechSynthesis.removeEventListener('voiceschanged', onVoices); }catch(_){}
+        if(voicesNow()) this.speakWebSpeech(sent, gu2); else failMute();
+      };
       speechSynthesis.addEventListener('voiceschanged', onVoices, { once: true });
       const t = setTimeout(onVoices, 1200);
       return;
@@ -14050,6 +14114,11 @@ StoreKV.init().then(() => {
   updateLandingUI();
   checkStartupFile();
   TTS.syncVoiceUI(); TTS.syncUI();
+}).catch(() => {
+  try{ loadStats(); }catch(_){}
+  try{ updateLandingUI(); }catch(_){}
+  try{ checkStartupFile(); }catch(_){}
+  try{ TTS.syncVoiceUI(); TTS.syncUI(); }catch(_){}
 });
 /* Speech voices populate asynchronously in browsers (voiceschanged) — refresh
    the engine badge when they land so "no voices" doesn't stick wrongly. */
@@ -14085,12 +14154,12 @@ function ipcByteLength(bytes){
 }
 function ipcToBuffer(bytes){
   if(bytes instanceof ArrayBuffer) return bytes;
-  if(bytes && bytes.buffer instanceof ArrayBuffer) return bytes.buffer;
-  return new Uint8Array(bytes).buffer;
+  if(!(bytes && bytes.buffer instanceof ArrayBuffer)) return new Uint8Array(bytes).buffer;
+  return bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
 }
 async function openEpubPath(path){
   if(!path) return;
-  if(state.loading){
+  if(state.loading || openEpubPath._busy){
     // Never drop an Open-With request: park the path; openBuffer's finally
     // drains it once the current open settles.
     (window.__folioPendingQueue = window.__folioPendingQueue || []).push({ tauriPath: path });
@@ -14099,6 +14168,7 @@ async function openEpubPath(path){
   }
   const invoke = tauriInvoke();
   if(!invoke) return;
+  openEpubPath._busy = true;
   try{
 
     const title = String(path.split(/[\\/]/).pop() || '').replace(/\.(epub|mobi|azw3?)$/i, '').trim() || 'Untitled';
@@ -14127,6 +14197,8 @@ async function openEpubPath(path){
     console.warn('openEpubPath failed:', err);
     hideLoader(); // loadFile pre-shows a loader before delegating here
     toast('Could not open that file');
+  }finally{
+    openEpubPath._busy = false;
   }
 }
 async function checkStartupFile(){

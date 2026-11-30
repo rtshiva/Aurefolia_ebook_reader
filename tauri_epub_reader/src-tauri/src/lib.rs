@@ -16,16 +16,26 @@ fn get_initial_file() -> Option<String> {
 
 // First existing ebook (.epub, .mobi, .azw, .azw3) path in an argv iterator
 // (used for cold start and single-instance forwards alike).
-fn first_epub_arg(args: impl IntoIterator<Item = String>) -> Option<String> {
-    for arg in args {
+fn first_epub_arg_in(args: impl IntoIterator<Item = String>, cwd: Option<&Path>) -> Option<String> {
+    for arg in args.into_iter().skip(1) {
         let l = arg.to_lowercase();
-        if (l.ends_with(".epub") || l.ends_with(".mobi") || l.ends_with(".azw") || l.ends_with(".azw3"))
-            && Path::new(&arg).exists()
-        {
-            return Some(arg);
+        if l.ends_with(".epub") || l.ends_with(".mobi") || l.ends_with(".azw") || l.ends_with(".azw3") {
+            let p = Path::new(&arg);
+            let resolved = if !p.is_absolute() {
+                cwd.map(|c| c.join(p)).unwrap_or_else(|| p.to_path_buf())
+            } else {
+                p.to_path_buf()
+            };
+            if resolved.exists() {
+                return Some(resolved.to_string_lossy().to_string());
+            }
         }
     }
     None
+}
+
+fn first_epub_arg(args: impl IntoIterator<Item = String>) -> Option<String> {
+    first_epub_arg_in(args, None)
 }
 
 /* In-memory byte cache for recently opened books: a re-open (recent shelf,
@@ -358,7 +368,7 @@ struct TtsSessionState {
 
 static TTS_SESSION: std::sync::Mutex<Option<TtsSessionState>> = std::sync::Mutex::new(None);
 static TTS_DESIRED_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-static ORT_ENV: std::sync::OnceLock<ort::environment::Environment> = std::sync::OnceLock::new();
+static ORT_ENV: std::sync::OnceLock<Result<ort::environment::Environment, String>> = std::sync::OnceLock::new();
 
 fn default_tts_threads() -> usize {
     std::thread::available_parallelism()
@@ -409,12 +419,15 @@ fn init_or_reconfigure_session(
     let model_path = resolve_tts_model_path(app)
         .ok_or_else(|| "KittenTTS model file kitten_tts_mini_v0_8.onnx not found".to_string())?;
 
-    let env = ORT_ENV.get_or_init(|| {
-        ort::init()
-            .with_name("FolioTTS")
-            .build()
-            .expect("Failed to initialize ORT environment")
-    });
+    let env = ORT_ENV
+        .get_or_init(|| {
+            ort::init()
+                .with_name("FolioTTS")
+                .build()
+                .map_err(|e| format!("Failed to initialize ORT environment: {e}"))
+        })
+        .as_ref()
+        .map_err(|e| e.clone())?;
 
     let session = ort::session::Session::builder(env)
         .map_err(|e| format!("Failed to create ORT SessionBuilder: {e}"))?
@@ -531,6 +544,10 @@ async fn tts_run_inference(
         };
 
         let speed_val = speed.unwrap_or(1.0);
+        if !speed_val.is_finite() || speed_val <= 0.0 {
+            return Err("Invalid speech rate".to_string());
+        }
+        let speed_val = speed_val.clamp(0.5, 2.0);
 
         use ort::value::Tensor;
         let input_ids_tensor = Tensor::from_array(([1usize, seq_len], input_ids.into_boxed_slice()))
@@ -617,8 +634,8 @@ pub fn is_windows_reserved_name(name: &str) -> bool {
 }
 
 pub fn sanitize_entry(name: &str) -> Option<PathBuf> {
-    // Reject Windows drive letters and alternate data streams (any colon in name)
-    if name.contains(':') {
+    // Reject Windows drive letters, alternate data streams, and NUL bytes
+    if name.contains(':') || name.contains('\0') {
         return None;
     }
     let p = Path::new(name);
@@ -712,6 +729,11 @@ pub fn unzip_epub(
                 continue;
             }
         };
+        let zip_path_norm = clean_path.to_string_lossy().replace('\\', "/");
+        if zip_path_norm.eq_ignore_ascii_case("manifest.json") || zip_path_norm.eq_ignore_ascii_case("atime") {
+            log::warn!("Skipping reserved cache metadata zip entry: {}", raw_name);
+            continue;
+        }
         if entry.size() > MAX_FILE_BYTES {
             return Err(format!("EPUB entry too large: {}", raw_name));
         }
@@ -731,7 +753,7 @@ pub fn unzip_epub(
             return Err("EPUB uncompressed size exceeds limit".to_string());
         }
         files.push(ManifestFile {
-            zip_path: clean_path.to_string_lossy().replace('\\', "/"),
+            zip_path: zip_path_norm,
             size: written,
         });
     }
@@ -934,7 +956,7 @@ fn apply_display_awake(_enabled: bool) -> Result<(), String> {
 fn power_keep_awake(enabled: bool, app: tauri::AppHandle) -> Result<bool, String> {
     #[cfg(windows)]
     {
-        if POWER_AWAKE.swap(enabled, std::sync::atomic::Ordering::SeqCst) == enabled {
+        if POWER_AWAKE.load(std::sync::atomic::Ordering::SeqCst) == enabled {
             return Ok(enabled);
         }
     }
@@ -944,6 +966,8 @@ fn power_keep_awake(enabled: bool, app: tauri::AppHandle) -> Result<bool, String
         }
     })
     .map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    POWER_AWAKE.store(enabled, std::sync::atomic::Ordering::SeqCst);
     Ok(enabled)
 }
 
@@ -1272,7 +1296,8 @@ fn debug_capture_window(window: tauri::WebviewWindow) -> Option<DebugShot> {
             bi.bmiHeader.biPlanes = 1;
             bi.bmiHeader.biBitCount = 32;
             bi.bmiHeader.biCompression = BI_RGB.0;
-            let mut buf = vec![0u8; (hw * hh * 4) as usize];
+            let buf_len = (hw as usize).checked_mul(hh as usize).and_then(|n| n.checked_mul(4))?;
+            let mut buf = vec![0u8; buf_len];
             let copied = unsafe {
                 GetDIBits(hdc_half, bmp_half, 0, hh, Some(buf.as_mut_ptr() as *mut core::ffi::c_void), &mut bi, DIB_RGB_COLORS)
             };
@@ -1349,6 +1374,9 @@ async fn book_open(path: String, app: tauri::AppHandle) -> Result<BookHandle, St
                 }
             }
         } else {
+            if target_dir.exists() {
+                let _ = fs::remove_dir_all(&target_dir);
+            }
             fs::create_dir_all(&target_dir).map_err(|e| format!("Cannot create cache dir: {}", e))?;
             if is_mobi {
                 mobi::unpack_mobi(&clean_path, &target_dir, &clean_str, &meta, mtime_ms)?
@@ -1363,13 +1391,19 @@ async fn book_open(path: String, app: tauri::AppHandle) -> Result<BookHandle, St
             let evict_root = cache_root.clone();
             let protect_hash = hash.clone();
             if !EVICT_IN_FLIGHT.swap(true, std::sync::atomic::Ordering::AcqRel) {
-                std::thread::spawn(move || {
-                    // Drop guard resets the debounce flag and drops the
-                    // protection even if eviction panics mid-walk.
-                    let _guard = EvictRunGuard(protect_hash.clone());
-                    protect_book_hash(&protect_hash);
-                    evict_disk_cache(&evict_root, DISK_CACHE_MAX_BYTES, DISK_CACHE_MAX_BOOKS, Some(&protect_hash));
-                });
+                if std::thread::Builder::new()
+                    .name("folio-cache-evict".to_string())
+                    .spawn(move || {
+                        // Drop guard resets the debounce flag and drops the
+                        // protection even if eviction panics mid-walk.
+                        let _guard = EvictRunGuard(protect_hash.clone());
+                        protect_book_hash(&protect_hash);
+                        evict_disk_cache(&evict_root, DISK_CACHE_MAX_BYTES, DISK_CACHE_MAX_BOOKS, Some(&protect_hash));
+                    })
+                    .is_err()
+                {
+                    EVICT_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
+                }
             }
         }
 
@@ -1549,8 +1583,9 @@ fn entity_replacement(name: &str) -> Option<char> {
         "euro" => '\u{20ac}',
         "trade" => '\u{2122}',
         "larr" => '\u{2190}',
+        "uarr" => '\u{2191}',
         "rarr" => '\u{2192}',
-        "darr" => '\u{2191}',
+        "darr" => '\u{2193}',
         "harr" => '\u{2194}',
         "crarr" => '\u{21b5}',
         "minus" => '\u{2212}',
@@ -1730,6 +1765,40 @@ pub fn xml_response_body(mime: &str, bytes: Vec<u8>) -> Vec<u8> {
    iframe performs self-navigation on it (sandbox/CSP do not govern
    navigation), replacing the reader with an attacker page. The MOBI path
    (clean_chapter_body) already strips these; this covers the EPUB path. */
+fn decode_tag_entities(tag: &str) -> String {
+    let mut out = String::with_capacity(tag.len());
+    let bytes = tag.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'&' {
+            if let Some(semi) = tag[i + 1..].find(';') {
+                let ent = &tag[i + 1..i + 1 + semi];
+                if let Some(hex) = ent.strip_prefix("#x").or_else(|| ent.strip_prefix("#X")) {
+                    if let Ok(cp) = u32::from_str_radix(hex, 16) {
+                        if let Some(ch) = char::from_u32(cp) {
+                            out.push(ch);
+                            i += semi + 2;
+                            continue;
+                        }
+                    }
+                } else if let Some(dec) = ent.strip_prefix('#') {
+                    if let Ok(cp) = dec.parse::<u32>() {
+                        if let Some(ch) = char::from_u32(cp) {
+                            out.push(ch);
+                            i += semi + 2;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        let ch_len = tag[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        out.push_str(&tag[i..i + ch_len]);
+        i += ch_len;
+    }
+    out
+}
+
 pub fn strip_meta_refresh(text: &str) -> Vec<u8> {
     if !text.to_ascii_lowercase().contains("<meta") {
         return text.as_bytes().to_vec();
@@ -1762,7 +1831,7 @@ pub fn strip_meta_refresh(text: &str) -> Vec<u8> {
                     }
                 }
                 if let Some(gt) = end_rel {
-                    let tag = lower[i..i + gt].to_string();
+                    let tag = decode_tag_entities(&lower[i..i + gt]).to_ascii_lowercase();
                     // http-equiv=refresh (either attribute order, any quoting)
                     let is_refresh = tag.contains("http-equiv")
                         && tag.contains("refresh");
@@ -1837,7 +1906,7 @@ fn allowed_cors_origin(req_origin: &str, is_dev_origin: bool) -> String {
 /// the protocol handler for testability (same precedent as
 /// `allowed_cors_origin`) — pinned by test_u40_chapter_csp_hardening.
 fn chapter_response_csp() -> &'static str {
-    "default-src 'none'; img-src folio-cache: http://folio-cache.localhost data: blob:; style-src 'unsafe-inline' folio-cache: http://folio-cache.localhost data:; font-src folio-cache: http://folio-cache.localhost data:; media-src folio-cache: http://folio-cache.localhost data: blob:; script-src 'none'; frame-ancestors 'self' tauri://localhost https://tauri.localhost; base-uri 'none'; form-action 'none';"
+    "default-src 'none'; img-src folio-cache: http://folio-cache.localhost data: blob:; style-src 'unsafe-inline' folio-cache: http://folio-cache.localhost data:; font-src folio-cache: http://folio-cache.localhost data:; media-src folio-cache: http://folio-cache.localhost data: blob:; script-src 'none'; frame-ancestors 'self' tauri://localhost http://tauri.localhost https://tauri.localhost; base-uri 'none'; form-action 'none';"
 }
 
 /// Vendored reading fonts (folio-dyn's `@font-face` src) requested through the
@@ -1921,8 +1990,9 @@ pub fn run() {
             // entries exist only for `tauri dev` (vite/webpack dev servers);
             // a release build must not reflect arbitrary localhost ports.
             #[cfg(debug_assertions)]
-            let is_dev_origin = req_origin.starts_with("http://localhost:")
-                || req_origin.starts_with("http://folio-cache.localhost:");
+            let is_dev_origin = !req_origin.bytes().any(|b| b < 0x20 || b == 0x7f)
+                && (req_origin.starts_with("http://localhost:")
+                    || req_origin.starts_with("http://folio-cache.localhost:"));
             #[cfg(not(debug_assertions))]
             let is_dev_origin = false;
             // NOTE: on Windows WebView2 the app origin is http://tauri.localhost (not
@@ -1932,6 +2002,17 @@ pub fn run() {
             // drag-drop, recents shelf — hung forever on "Loading contents…"
             // with no pages. Bug seen in packaged builds 2026-11-12.
             let allow_origin = allowed_cors_origin(req_origin, is_dev_origin);
+
+            if req.method() == tauri::http::Method::OPTIONS {
+                return tauri::http::Response::builder()
+                    .status(204)
+                    .header("Access-Control-Allow-Origin", allow_origin)
+                    .header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+                    .header("Access-Control-Allow-Headers", "Content-Type, Range")
+                    .header("Cross-Origin-Resource-Policy", "cross-origin")
+                    .body(Vec::new())
+                    .unwrap();
+            }
 
             let uri = req.uri();
             let host = uri.host().unwrap_or("");
@@ -2037,8 +2118,8 @@ pub fn run() {
         .plugin(tauri_plugin_log::Builder::default().level(log::LevelFilter::Info).build())
         // Only one instance runs: a second Open-With launch forwards its file
         // path to the running window instead of opening a duplicate app.
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            if let Some(path) = first_epub_arg(args) {
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            if let Some(path) = first_epub_arg_in(args, Some(Path::new(&cwd))) {
                 if let Some(win) = app.get_webview_window("main") {
                     let _ = win.set_focus();
                     let _ = win.unminimize();

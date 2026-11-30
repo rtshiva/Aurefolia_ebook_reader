@@ -253,6 +253,14 @@ fn sanitize_meta_string(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string()
 }
 
+fn decode_exth_str(r_data: &[u8], encoding: u32) -> String {
+    if encoding == 1252 {
+        cp1252_to_utf8(r_data)
+    } else {
+        String::from_utf8_lossy(r_data).to_string()
+    }
+}
+
 pub fn parse_exth_and_metadata(
     rec0: &[u8],
     mobi_hdr: &MobiHeader,
@@ -291,7 +299,7 @@ pub fn parse_exth_and_metadata(
     // EXTH header begins immediately after the MOBI header
     if (mobi_hdr.exth_flags & 0x40) != 0 {
         let exth_start = 16usize.saturating_add(mobi_hdr.header_len);
-        if exth_start + 12 <= rec0.len() && &rec0[exth_start..exth_start + 4] == b"EXTH" {
+        if exth_start.saturating_add(12) <= rec0.len() && &rec0[exth_start..exth_start + 4] == b"EXTH" {
             let exth_len = u32::from_be_bytes([
                 rec0[exth_start + 4],
                 rec0[exth_start + 5],
@@ -305,11 +313,12 @@ pub fn parse_exth_and_metadata(
                 rec0[exth_start + 11],
             ]) as usize;
 
-            let mut curr = exth_start + 12;
-            let exth_end = (exth_start + exth_len).min(rec0.len());
+            let mut curr = exth_start.saturating_add(12);
+            let exth_end = exth_start.saturating_add(exth_len).min(rec0.len());
+            let mut authors: Vec<String> = Vec::new();
 
             for _ in 0..record_count {
-                if curr + 8 > exth_end {
+                if curr.saturating_add(8) > exth_end {
                     break;
                 }
                 let r_type = u32::from_be_bytes([
@@ -325,7 +334,7 @@ pub fn parse_exth_and_metadata(
                     rec0[curr + 7],
                 ]) as usize;
 
-                if r_len < 8 || curr + r_len > exth_end {
+                if r_len < 8 || curr.saturating_add(r_len) > exth_end {
                     break;
                 }
 
@@ -333,22 +342,22 @@ pub fn parse_exth_and_metadata(
                 match r_type {
                     100 => {
                         // Author
-                        let a = sanitize_meta_string(&String::from_utf8_lossy(r_data));
-                        if !a.is_empty() {
-                            meta.author = a;
+                        let a = sanitize_meta_string(&decode_exth_str(r_data, mobi_hdr.encoding));
+                        if !a.is_empty() && !authors.contains(&a) {
+                            authors.push(a);
                         }
                     }
                     101 => {
                         // Publisher
-                        meta.publisher = Some(sanitize_meta_string(&String::from_utf8_lossy(r_data)));
+                        meta.publisher = Some(sanitize_meta_string(&decode_exth_str(r_data, mobi_hdr.encoding)));
                     }
                     103 => {
                         // Description
-                        meta.description = Some(sanitize_meta_string(&String::from_utf8_lossy(r_data)));
+                        meta.description = Some(sanitize_meta_string(&decode_exth_str(r_data, mobi_hdr.encoding)));
                     }
                     104 => {
                         // ISBN
-                        meta.isbn = Some(sanitize_meta_string(&String::from_utf8_lossy(r_data)));
+                        meta.isbn = Some(sanitize_meta_string(&decode_exth_str(r_data, mobi_hdr.encoding)));
                     }
                     201 => {
                         // Cover offset
@@ -364,14 +373,14 @@ pub fn parse_exth_and_metadata(
                     }
                     503 => {
                         // Updated title
-                        let t = sanitize_meta_string(&String::from_utf8_lossy(r_data));
+                        let t = sanitize_meta_string(&decode_exth_str(r_data, mobi_hdr.encoding));
                         if !t.is_empty() {
                             meta.title = t;
                         }
                     }
                     524 => {
                         // Language
-                        let l = sanitize_meta_string(&String::from_utf8_lossy(r_data));
+                        let l = sanitize_meta_string(&decode_exth_str(r_data, mobi_hdr.encoding));
                         if !l.is_empty() {
                             meta.language = l;
                         }
@@ -380,6 +389,9 @@ pub fn parse_exth_and_metadata(
                 }
 
                 curr += r_len;
+            }
+            if !authors.is_empty() {
+                meta.author = authors.join(", ");
             }
         }
     }
@@ -560,6 +572,7 @@ pub struct ExtractedImage {
     pub rel_path: String,
     pub mime: &'static str,
     pub bytes: Vec<u8>,
+    pub rel_0: usize,
 }
 
 /// Detects the image format and file extension from magic bytes.
@@ -734,6 +747,7 @@ pub fn unpack_mobi(
                     rel_path,
                     mime,
                     bytes: rec_data.to_vec(),
+                    rel_0,
                 });
             } else if rec_data.starts_with(b"FLIS")
                 || rec_data.starts_with(b"FCIS")
@@ -793,7 +807,7 @@ pub fn unpack_mobi(
         });
 
         if let Some(cov_off) = metadata.cover_offset {
-            if idx == cov_off || idx + 1 == cov_off {
+            if img.rel_0 == cov_off {
                 cover_item_id = Some(format!("img_{:04}", idx + 1));
             }
         }
@@ -1017,12 +1031,19 @@ pub fn rewrite_images_and_links(
                     out.push_str(&rewritten);
                     i = tag_end;
                     continue;
-                } else if tag_lower.starts_with("<a ") {
+                } else if tag_lower.starts_with("<a")
+                    && tag_lower.as_bytes().get(2).is_some_and(|b| b.is_ascii_whitespace())
+                {
                     let rewritten = rewrite_a_tag(tag_str);
                     out.push_str(&rewritten);
                     i = tag_end;
                     continue;
-                } else if tag_lower.starts_with("<br") || tag_lower.starts_with("<hr") {
+                } else if (tag_lower.starts_with("<br") || tag_lower.starts_with("<hr"))
+                    && tag_lower
+                        .as_bytes()
+                        .get(3)
+                        .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/' || *b == b'>')
+                {
                     // Ensure void tags are self-closed
                     if !tag_str.ends_with("/>") {
                         let self_closed = format!("{}/>", tag_str[..tag_str.len() - 1].trim_end());
@@ -1040,6 +1061,18 @@ pub fn rewrite_images_and_links(
     }
 
     out
+}
+
+fn find_attr(lower: &str, attr_eq: &str) -> Option<usize> {
+    let mut from = 0usize;
+    while let Some(rel) = lower[from..].find(attr_eq) {
+        let pos = from + rel;
+        if pos == 0 || lower.as_bytes()[pos - 1].is_ascii_whitespace() {
+            return Some(pos);
+        }
+        from = pos + attr_eq.len();
+    }
+    None
 }
 
 /// Helper to rewrite a single `<img ...>` or `<image ...>` tag.
@@ -1074,8 +1107,8 @@ fn rewrite_img_tag(
                 .chars()
                 .take_while(|c| c.is_ascii_hexdigit())
                 .collect();
-            if let Ok(num) = digits.parse::<usize>()
-                .or_else(|_| usize::from_str_radix(&digits, 16))
+            if let Ok(num) = usize::from_str_radix(&digits, 16)
+                .or_else(|_| digits.parse::<usize>())
             {
                 if let Some(p) = img_map_1.get(&num).or_else(|| img_map_0.get(&num)) {
                     target_img_path = Some(p.clone());
@@ -1086,7 +1119,7 @@ fn rewrite_img_tag(
 
     // Look for bare numeric src="1"
     if target_img_path.is_none() {
-        if let Some(pos) = lower.find("src=") {
+        if let Some(pos) = find_attr(&lower, "src=") {
             let rest = &tag[pos + 4..];
             let digits: String = rest
                 .chars()
@@ -1143,20 +1176,28 @@ fn rewrite_img_tag(
 
         // Replace or add src
         let clean_lower = clean.to_ascii_lowercase();
-        let final_tag = if let Some(src_pos) = clean_lower.find("src=") {
+        let final_tag = if let Some(src_pos) = find_attr(&clean_lower, "src=") {
             let after_eq = &clean[src_pos + 4..];
-            let (quote, val_start) = match after_eq.chars().next() {
-                Some(c @ '"') | Some(c @ '\'') => (c, src_pos + 4 + c.len_utf8()),
-                Some(_) => ('"', src_pos + 4), // unquoted
-                None => return clean,          // nothing after src=
+            let end_quote = match after_eq.chars().next() {
+                Some(q @ '"') | Some(q @ '\'') => {
+                    let val_start = src_pos + 4 + q.len_utf8();
+                    if val_start >= clean.len() {
+                        return clean;
+                    }
+                    clean[val_start..]
+                        .find(q)
+                        .map(|p| val_start + p + q.len_utf8())
+                        .unwrap_or(clean.len())
+                }
+                Some(_) => {
+                    let val_start = src_pos + 4;
+                    clean[val_start..]
+                        .find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
+                        .map(|p| val_start + p)
+                        .unwrap_or(clean.len())
+                }
+                None => return clean,
             };
-            if val_start >= clean.len() {
-                return clean;
-            }
-            let end_quote = clean[val_start..]
-                .find(quote)
-                .map(|p| val_start + p + quote.len_utf8())
-                .unwrap_or(clean.len());
             format!("{}src=\"{}\"{}", &clean[..src_pos], new_src, &clean[end_quote..])
         } else {
             let insert_pos = clean.rfind('>').unwrap_or(clean.len());
@@ -1179,7 +1220,7 @@ fn rewrite_img_tag(
 /// Helper to rewrite an `<a filepos="...">` link into `<a href="#filepos_...">`.
 fn rewrite_a_tag(tag: &str) -> String {
     let lower = tag.to_ascii_lowercase();
-    if let Some(pos) = lower.find("filepos=") {
+    if let Some(pos) = find_attr(&lower, "filepos=") {
         let rest = &tag[pos + 8..];
         let digits: String = rest
             .chars()
@@ -1201,6 +1242,9 @@ fn rewrite_a_tag(tag: &str) -> String {
                     .unwrap_or(rest.len()),
             };
             let end_pos = pos + 8 + end_offset;
+            if find_attr(&lower, "href=").is_some() {
+                return format!("{}{}", tag[..pos].trim_end(), &tag[end_pos..]);
+            }
             return format!("{}href=\"#filepos_{}\"{}", &tag[..pos], digits, &tag[end_pos..]);
         }
     }
@@ -1686,7 +1730,8 @@ fn clean_chapter_body(text: &str) -> String {
                         // unbounded scan over the rest of the body is the
                         // quadratic-CPU shape 893e8e3 fixed elsewhere.
                         let close_abs = i + close_idx;
-                        if let Some(end_gt) = find_tag_end(&text[close_abs..(close_abs + 65536).min(text.len())]) {
+                        let tag_win_end = next_boundary(text, (close_abs + 65536).min(text.len()));
+                        if let Some(end_gt) = find_tag_end(&text[close_abs..tag_win_end]) {
                             i = close_abs + end_gt + 1;
                             continue;
                         }
@@ -1738,7 +1783,8 @@ fn clean_chapter_body(text: &str) -> String {
                     if let Some(close_idx) = ci_find(&text[i..win_end], &close_tag) {
                         // Same-window bound (see the </script> site above).
                         let close_abs = i + close_idx;
-                        if let Some(end_gt) = find_tag_end(&text[close_abs..(close_abs + 65536).min(text.len())]) {
+                        let tag_win_end = next_boundary(text, (close_abs + 65536).min(text.len()));
+                        if let Some(end_gt) = find_tag_end(&text[close_abs..tag_win_end]) {
                             i = close_abs + end_gt + 1;
                             stripped_tag = true;
                             break;
@@ -1751,6 +1797,17 @@ fn clean_chapter_body(text: &str) -> String {
                 }
             }
             if stripped_tag {
+                continue;
+            }
+
+            if text[i..].starts_with("<!--") {
+                let win_end = next_boundary(text, (i + 65536).min(text.len()));
+                if let Some(end_rel) = text[i..win_end].find("-->") {
+                    i = i + end_rel + 3;
+                    continue;
+                }
+                out.push_str("&lt;");
+                i += 1;
                 continue;
             }
 
@@ -1770,7 +1827,13 @@ fn clean_chapter_body(text: &str) -> String {
                 }
 
                 // Ensure void elements are self-closed
-                if (tag_lower.starts_with("<br") || tag_lower.starts_with("<hr")) && !tag.ends_with("/>") {
+                if (tag_lower.starts_with("<br") || tag_lower.starts_with("<hr"))
+                    && tag_lower
+                        .as_bytes()
+                        .get(3)
+                        .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/' || *b == b'>')
+                    && !tag.ends_with("/>")
+                {
                     let repaired = format!("{}/>", tag[..tag.len() - 1].trim_end());
                     out.push_str(&sanitize_html_tag(&repaired));
                     i = tag_end;

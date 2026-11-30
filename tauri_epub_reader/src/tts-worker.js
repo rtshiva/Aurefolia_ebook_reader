@@ -37,7 +37,10 @@ async function getOrInitTTS() {
     const tts = await KittenTTS.from_pretrained('KittenML/kitten-tts-mini-0.8', { runtime: 'cpu' });
     ttsInstance = tts;
     return tts;
-  })();
+  })().catch((err) => {
+    loadPromise = null;
+    throw err;
+  });
   return loadPromise;
 }
 
@@ -73,7 +76,10 @@ async function processQueue() {
         else if (audio.toBlob) wavBytes = new Uint8Array(await (await audio.toBlob()).arrayBuffer());
         else throw new Error('Unrecognized audio output from KittenTTS');
 
-        const buf = wavBytes.buffer;
+        const outBytes = (wavBytes.byteOffset === 0 && wavBytes.byteLength === wavBytes.buffer.byteLength)
+          ? wavBytes
+          : wavBytes.slice();
+        const buf = outBytes.buffer;
         self.postMessage({ type: 'GEN_DONE', id, runId, chunkId, buffer: buf }, [buf]);
       } catch (err) {
         self.postMessage({ type: 'GEN_ERROR', id, runId, chunkId, error: err && err.message ? err.message : String(err) });
