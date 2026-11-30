@@ -1,4 +1,4 @@
-/* global effMarginVertical, FOLIO_ENTITIES, ipcToBuffer */
+/* global effMarginVertical, FOLIO_ENTITIES, ipcToBuffer, installBrokenImageTiles, recreateRendition */
 // Bugfix guards for the 2026-11-10..14 fix batch (commits de477a1, 893e8e3,
 // fcbeebf). Each test replays one bug from that batch that no other spec
 // pins; the expected values are derived from the live code at HEAD 6f5b526.
@@ -1213,4 +1213,115 @@ test('BUG39 TTS.speakNext plays Kitten under fastest policy and pause mid-synth 
   expect(r.webFallback).toBe(0);
   expect(r.pageEngineAfterPause).toBe('kitten');
   expect(r.cached).toBe(true);
+});
+
+test('BUG40 silent 44-byte model-output chunks skip playback without demoting _pageEngine (fc8372f)', async ({ page }) => {
+  await fresh(page);
+  const r = await page.evaluate(async () => {
+    const origGen = KittenRunner.generate;
+    const origPlay = TTS.playWav;
+    const origWeb = TTS.speakWebSpeech;
+    const origEngine = TTS.engine;
+    const origPageEngine = TTS._pageEngine;
+    let played = 0;
+    let webFallback = 0;
+    try {
+      TTS.active = true; TTS.paused = false; TTS.stopped = false;
+      TTS.gen = 7;
+      TTS.engine = 'kitten';
+      TTS._pageEngine = 'kitten';
+      TTS.sents = [{ text: '.”', el: null }, { text: 'Next.', el: null }];
+      TTS.groups = [
+        { start: 0, end: 0, isHeading: false },
+        { start: 1, end: 1, isHeading: false },
+      ];
+      TTS.si = 0;
+      TTS._startedGroups.clear();
+      TTS._genP.clear();
+      TTS.pcmCache.clear();
+      KittenRunner.generate = async () => { throw new Error('invalid buffer length: 44'); };
+      TTS.playWav = async () => { played++; return true; };
+      TTS.speakWebSpeech = () => { webFallback++; };
+
+      await TTS.speakNext();
+      return {
+        played,
+        webFallback,
+        si: TTS.si,
+        pageEngine: TTS._pageEngine,
+        strikes: TTS._pageErrors.get(0) || 0,
+      };
+    } finally {
+      KittenRunner.generate = origGen;
+      TTS.playWav = origPlay;
+      TTS.speakWebSpeech = origWeb;
+      TTS.engine = origEngine;
+      TTS._pageEngine = origPageEngine;
+      TTS.active = false; TTS.paused = false; TTS.stopped = true;
+      clearTimeout(TTS.gapT);
+      TTS.pcmCache.clear();
+    }
+  });
+  expect(r.played).toBe(0);
+  expect(r.webFallback).toBe(0);
+  expect(r.si).toBe(1);
+  expect(r.pageEngine).toBe('kitten');
+  expect(r.strikes).toBe(0);
+});
+
+test('BUG41 installBrokenImageTiles replaces unrecovered failed img after 600ms and skips substituted img (9788ffc)', async ({ page }) => {
+  await fresh(page);
+  const r = await page.evaluate(async () => {
+    const host = document.createElement('div');
+    host.style.position = 'fixed';
+    host.style.left = '-9999px';
+    host.innerHTML = '<img id="b1" alt="Cover Plate" src="broken.png"><img id="b2" alt="Replaced" src="broken2.png">';
+    document.body.appendChild(host);
+    try {
+      const b1 = host.querySelector('#b1');
+      const b2 = host.querySelector('#b2');
+      Object.defineProperty(b1, 'complete', { value: true, configurable: true });
+      Object.defineProperty(b1, 'naturalWidth', { value: 0, configurable: true });
+      Object.defineProperty(b2, 'complete', { value: true, configurable: true });
+      Object.defineProperty(b2, 'naturalWidth', { value: 0, configurable: true });
+
+      installBrokenImageTiles(document);
+      b1.dispatchEvent(new Event('error'));
+      b2.dispatchEvent(new Event('error'));
+      // Simulate epub.js substituting b2's src and loading before 600ms
+      b2.setAttribute('src', 'blob:recovered');
+      Object.defineProperty(b2, 'naturalWidth', { value: 100, configurable: true });
+
+      await new Promise((res) => setTimeout(res, 720));
+      const tile = host.querySelector('.fio-broken-img');
+      return {
+        b1Replaced: !host.querySelector('#b1') && !!tile,
+        tileRole: tile ? tile.getAttribute('role') : null,
+        tileLabel: tile ? tile.getAttribute('aria-label') : null,
+        b2Kept: !!host.querySelector('#b2'),
+      };
+    } finally {
+      host.remove();
+    }
+  });
+  expect(r.b1Replaced).toBe(true);
+  expect(r.tileRole).toBe('img');
+  expect(r.tileLabel).toBe('Image unavailable: Cover Plate');
+  expect(r.b2Kept).toBe(true);
+});
+
+test('BUG42 recreateRendition clears dead spine content hooks so count stays 1 (de45d0b)', async ({ page }) => {
+  await fresh(page);
+  await openDemoReady(page);
+  const counts = await page.evaluate(async () => {
+    const before = state.book.spine.hooks.content.hooks.length;
+    await recreateRendition();
+    const after1 = state.book.spine.hooks.content.hooks.length;
+    await recreateRendition();
+    const after2 = state.book.spine.hooks.content.hooks.length;
+    return { before, after1, after2 };
+  });
+  expect(counts.before).toBe(1);
+  expect(counts.after1).toBe(1);
+  expect(counts.after2).toBe(1);
 });
