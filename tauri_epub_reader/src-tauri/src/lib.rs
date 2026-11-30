@@ -1399,8 +1399,8 @@ async fn book_open(path: String, app: tauri::AppHandle) -> Result<BookHandle, St
         {
             let evict_root = cache_root.clone();
             let protect_hash = hash.clone();
-            if !EVICT_IN_FLIGHT.swap(true, std::sync::atomic::Ordering::AcqRel) {
-                if std::thread::Builder::new()
+            if !EVICT_IN_FLIGHT.swap(true, std::sync::atomic::Ordering::AcqRel)
+                && std::thread::Builder::new()
                     .name("folio-cache-evict".to_string())
                     .spawn(move || {
                         // Drop guard resets the debounce flag and drops the
@@ -1410,9 +1410,8 @@ async fn book_open(path: String, app: tauri::AppHandle) -> Result<BookHandle, St
                         evict_disk_cache(&evict_root, DISK_CACHE_MAX_BYTES, DISK_CACHE_MAX_BOOKS, Some(&protect_hash));
                     })
                     .is_err()
-                {
-                    EVICT_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
-                }
+            {
+                EVICT_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
             }
         }
 
