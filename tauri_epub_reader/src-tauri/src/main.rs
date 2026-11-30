@@ -11,7 +11,9 @@ fn main() {
         "--enable-features=msWebView2EnableSharedArrayBuffer --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection".to_string()
       } else if let Some(idx) = trimmed.find("--enable-features=") {
         let after = idx + "--enable-features=".len();
-        format!("{},msWebView2EnableSharedArrayBuffer{}", &trimmed[..after], &trimmed[after..])
+        let rest = &trimmed[after..];
+        let sep = if rest.is_empty() || rest.starts_with(' ') { "" } else { "," };
+        format!("{}msWebView2EnableSharedArrayBuffer{sep}{rest}", &trimmed[..after])
       } else {
         format!("{trimmed} --enable-features=msWebView2EnableSharedArrayBuffer")
       };

@@ -1064,13 +1064,29 @@ pub fn rewrite_images_and_links(
 }
 
 fn find_attr(lower: &str, attr_eq: &str) -> Option<usize> {
-    let mut from = 0usize;
-    while let Some(rel) = lower[from..].find(attr_eq) {
-        let pos = from + rel;
-        if pos == 0 || lower.as_bytes()[pos - 1].is_ascii_whitespace() {
-            return Some(pos);
+    let bytes = lower.as_bytes();
+    let mut i = 0usize;
+    let mut in_quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_quote {
+            if b == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
         }
-        from = pos + attr_eq.len();
+        if b == b'"' || b == b'\'' {
+            in_quote = Some(b);
+            i += 1;
+            continue;
+        }
+        if lower[i..].starts_with(attr_eq)
+            && (i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b'/')
+        {
+            return Some(i);
+        }
+        i += 1;
     }
     None
 }
@@ -1238,7 +1254,7 @@ fn rewrite_a_tag(tag: &str) -> String {
                         .unwrap_or(rest.len())
                 }
                 _ => rest
-                    .find(|c: char| c == '"' || c == '\'' || c.is_ascii_whitespace() || c == '>')
+                    .find(|c: char| c == '"' || c == '\'' || c.is_ascii_whitespace() || c == '>' || c == '/')
                     .unwrap_or(rest.len()),
             };
             let end_pos = pos + 8 + end_offset;
@@ -1518,10 +1534,17 @@ fn extract_chapter_title(text: &str, num: usize) -> String {
                 };
                 if let Some(close_pos) = lower[content_start..].find(close_tag) {
                     let raw = &text[content_start..content_start + close_pos];
-                    let plain: String = raw
-                        .chars()
-                        .filter(|&c| c != '<' && c != '>')
-                        .collect();
+                    let mut plain = String::with_capacity(raw.len());
+                    let mut in_tag = false;
+                    for c in raw.chars() {
+                        if c == '<' {
+                            in_tag = true;
+                        } else if c == '>' {
+                            in_tag = false;
+                        } else if !in_tag {
+                            plain.push(c);
+                        }
+                    }
                     let trimmed = plain.trim();
                     if !trimmed.is_empty() && trimmed.len() <= 100 {
                         return trimmed.to_string();
@@ -1687,6 +1710,94 @@ fn find_tag_end_bounded(text: &str, limit: usize) -> Option<usize> {
     find_tag_end(&text[..win_end])
 }
 
+fn html_named_entity_char(name: &str) -> Option<char> {
+    match name {
+        "nbsp" => Some('\u{00a0}'),
+        "iexcl" => Some('\u{00a1}'),
+        "cent" => Some('\u{00a2}'),
+        "pound" => Some('\u{00a3}'),
+        "yen" => Some('\u{00a5}'),
+        "sect" => Some('\u{00a7}'),
+        "copy" => Some('\u{00a9}'),
+        "laquo" => Some('\u{00ab}'),
+        "reg" => Some('\u{00ae}'),
+        "deg" => Some('\u{00b0}'),
+        "plusmn" => Some('\u{00b1}'),
+        "para" => Some('\u{00b6}'),
+        "middot" => Some('\u{00b7}'),
+        "raquo" => Some('\u{00bb}'),
+        "times" => Some('\u{00d7}'),
+        "divide" => Some('\u{00f7}'),
+        "ndash" => Some('\u{2013}'),
+        "mdash" => Some('\u{2014}'),
+        "lsquo" => Some('\u{2018}'),
+        "rsquo" => Some('\u{2019}'),
+        "sbquo" => Some('\u{201a}'),
+        "ldquo" => Some('\u{201c}'),
+        "rdquo" => Some('\u{201d}'),
+        "bdquo" => Some('\u{201e}'),
+        "dagger" => Some('\u{2020}'),
+        "Dagger" => Some('\u{2021}'),
+        "bull" => Some('\u{2022}'),
+        "hellip" => Some('\u{2026}'),
+        "permil" => Some('\u{2030}'),
+        "prime" => Some('\u{2032}'),
+        "Prime" => Some('\u{2033}'),
+        "lsaquo" => Some('\u{2039}'),
+        "rsaquo" => Some('\u{203a}'),
+        "euro" => Some('\u{20ac}'),
+        "trade" => Some('\u{2122}'),
+        _ => None,
+    }
+}
+
+fn sanitize_text_chunk(chunk: &str, out: &mut String) {
+    let bytes = chunk.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'&' {
+            if let Some(semi) = chunk[i + 1..].find(';') {
+                if semi > 0 && semi <= 16 {
+                    let ent = &chunk[i + 1..i + 1 + semi];
+                    let is_xml_num = ent.starts_with('#')
+                        && if ent.starts_with("#x") || ent.starts_with("#X") {
+                            ent.len() > 2 && ent[2..].chars().all(|c| c.is_ascii_hexdigit())
+                        } else {
+                            ent.len() > 1 && ent[1..].chars().all(|c| c.is_ascii_digit())
+                        };
+                    if matches!(ent, "amp" | "lt" | "gt" | "quot" | "apos") || is_xml_num {
+                        out.push_str(&chunk[i..i + semi + 2]);
+                        i += semi + 2;
+                        continue;
+                    }
+                    if let Some(ch) = html_named_entity_char(ent) {
+                        out.push(ch);
+                        i += semi + 2;
+                        continue;
+                    }
+                }
+            }
+            out.push_str("&amp;");
+            i += 1;
+            continue;
+        }
+        let ch = chunk[i..].chars().next().unwrap();
+        let clen = ch.len_utf8();
+        let code = ch as u32;
+        let is_valid_xml_char = code == 0x09
+            || code == 0x0A
+            || code == 0x0D
+            || (0x20..=0xD7FF).contains(&code)
+            || (0xE000..=0xFFFD).contains(&code)
+            || (0x10000..=0x10FFFF).contains(&code);
+        if is_valid_xml_char {
+            out.push(ch);
+        }
+        i += clen;
+    }
+}
+
 /// Cleans legacy Mobipocket tags and repairs void tags for XML compliance,
 /// while stripping scripts, dangerous embeds, and event handlers.
 fn clean_chapter_body(text: &str) -> String {
@@ -1816,24 +1927,38 @@ fn clean_chapter_body(text: &str) -> String {
                 let tag = &text[i..tag_end];
                 let tag_lower = tag.to_ascii_lowercase();
 
-                // Strip mobipocket indexing and pagebreak tags
+                // Strip mobipocket indexing, pagebreak, and top-level document wrapper tags
                 if tag_lower.starts_with("<idx:")
                     || tag_lower.starts_with("</idx:")
                     || tag_lower.starts_with("<mbp:")
                     || tag_lower.starts_with("</mbp:")
+                    || tag_lower.starts_with("<!doctype")
+                    || tag_lower.starts_with("<?xml")
+                    || ["<html", "</html", "<head", "</head", "<body", "</body"]
+                        .iter()
+                        .any(|p| {
+                            tag_lower.starts_with(p)
+                                && tag_lower
+                                    .as_bytes()
+                                    .get(p.len())
+                                    .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/' || *b == b'>')
+                        })
                 {
                     i = tag_end;
                     continue;
                 }
 
-                // Ensure void elements are self-closed
-                if (tag_lower.starts_with("<br") || tag_lower.starts_with("<hr"))
-                    && tag_lower
-                        .as_bytes()
-                        .get(3)
-                        .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/' || *b == b'>')
-                    && !tag.ends_with("/>")
-                {
+                // Ensure HTML void elements are self-closed for strict XHTML
+                let is_void = ["<br", "<hr", "<wbr", "<col", "<input", "<link", "<area", "<base", "<param", "<source", "<track", "<img"]
+                    .iter()
+                    .any(|p| {
+                        tag_lower.starts_with(p)
+                            && tag_lower
+                                .as_bytes()
+                                .get(p.len())
+                                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/' || *b == b'>')
+                    });
+                if is_void && !tag.ends_with("/>") {
                     let repaired = format!("{}/>", tag[..tag.len() - 1].trim_end());
                     out.push_str(&sanitize_html_tag(&repaired));
                     i = tag_end;
@@ -1854,7 +1979,7 @@ fn clean_chapter_body(text: &str) -> String {
 
         let nb = next_boundary(text, i + 1);
         let next_tag = text[nb..].find('<').map(|p| nb + p).unwrap_or(text.len());
-        out.push_str(&text[i..next_tag]);
+        sanitize_text_chunk(&text[i..next_tag], &mut out);
         i = next_tag;
     }
 

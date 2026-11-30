@@ -3073,8 +3073,10 @@ const StoreKV = {
     for(const k of keys){
       // A write that landed before init resolved is newer than the stored
       // copy — keep it and re-persist instead of letting hydration clobber.
+      if(this._deleted && this._deleted.has(k)) continue;
       if(this.mem.has(k)){ this.idbPut(k, this.mem.get(k)); continue; }
       const val = await this.idbGet(k);
+      if(this._deleted && this._deleted.has(k)) continue;
       if(this.mem.has(k)){ this.idbPut(k, this.mem.get(k)); continue; }
       if(this.validShape(k, val)) this.mem.set(k, val);
     }
@@ -3093,7 +3095,8 @@ const StoreKV = {
      (reading positions were stored unquoted). */
   get(k){
     if(this.mem.has(k)) return this.mem.get(k);
-    if(this.failed){
+    if(this._deleted && this._deleted.has(k)) return undefined;
+    if(this.failed || !this.ready){
       try{
         const raw = localStorage.getItem('folio-' + k);
         if(raw == null) return undefined;
@@ -3103,6 +3106,7 @@ const StoreKV = {
     return undefined;
   },
   set(k, v){
+    if(this._deleted) this._deleted.delete(k);
     this.mem.set(k, v);
     if(this.failed){
       try{ localStorage.setItem('folio-' + k, JSON.stringify(v)); }catch(e){}
@@ -3111,6 +3115,7 @@ const StoreKV = {
     this.idbPut(k, v).catch(() => {});
   },
   del(k){
+    (this._deleted || (this._deleted = new Set())).add(k);
     this.mem.delete(k);
     if(this.failed){
       try{ localStorage.removeItem('folio-' + k); }catch(e){}
@@ -3402,6 +3407,13 @@ async function closeBook(){
   const smeEl = el('searchMeta'); if(smeEl) smeEl.textContent = '';
   const scbEl = el('searchClear'); if(scbEl) scbEl.classList.remove('visible');
   try{ chNavAnchorSteps.clear(); chNavAnchorComputing.clear(); }catch(e){}
+  if(typeof turnGesture !== 'undefined' && turnGesture.cancel) turnGesture.cancel();
+  state.turning = false; turnQueue = 0;
+  body.classList.remove('turning');
+  if(typeof Footnotes !== 'undefined' && Footnotes.close) Footnotes.close();
+  if(typeof Lightbox !== 'undefined' && Lightbox.close) Lightbox.close();
+  if(el('viewer')) el('viewer').classList.remove('folio-first-leaf');
+  state.posKey = null;
   Highlights.hidePop();
   hideSelBar();
   // Drop deferred work bound to the old book: a pending cold-path pass would
@@ -5240,6 +5252,7 @@ function bionifyDoc(doc){
   return new Promise((done) => {
     let idx = syncCount;
     const step = () => {
+      if(!settings.bionic || !doc.body || doc.body.dataset.fioBionic !== '1' || !doc.defaultView){ done(); return; }
       const end = Math.min(idx + 120, nodes.length);
       for(let i = idx; i < end; i++) processNode(nodes[i]);
       idx = end;
@@ -5618,7 +5631,7 @@ function fillFinisMeta(){
 }
 
 function onRelocated(loc){
-  if(!loc||!loc.start)return;
+  if(!loc||!loc.start||!state.book||!state.book.spine)return;
   const total=state.book.spine.length;
   const d=loc.start.displayed;
   const gPage = LocEngine.forCfi(loc.start.cfi);
@@ -6069,6 +6082,7 @@ async function buildTOC(book){
     // follows (their state was parked disabled while the TOC was in flight).
     updateChapterNav();
   }catch(e){
+    if(state.book !== book) return;
     el('tocList').innerHTML='<li class="empty">This book has no table of contents.</li>';
     Ribbon.clear();
   }
@@ -9538,6 +9552,7 @@ class TurnGestureController {
     const targetP = shouldCommit ? 1 : 0;
     const dir = this.dir;
     const comp = this.compositor;
+    const rGen = state.rendition;
 
     try {
       await PageTurnPhysics.animate({
@@ -9549,21 +9564,25 @@ class TurnGestureController {
         }
       });
 
-      if(shouldCommit) {
+      if(state.rendition !== rGen) return;
+      if(shouldCommit && state.rendition) {
         try {
           const arrived = nextRelocated(2500);
           const moveP = (dir > 0 ? state.rendition.next() : state.rendition.prev()).catch(()=>{});
           await Promise.race([arrived, new Promise(r => setTimeout(r, 1200))]);
+          if(state.rendition !== rGen) return;
           await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
           await moveP;
         } catch(err) {}
       }
     } finally {
       if(comp) comp.destroy();
-      state.turning = false;
-      body.classList.remove('turning');
-      turnQueue = 0;
-      if(state.spreadPending) { state.spreadPending = false; applySpread(); }
+      if(state.rendition === rGen || !state.rendition) {
+        state.turning = false;
+        body.classList.remove('turning');
+        turnQueue = 0;
+        if(state.spreadPending && state.rendition) { state.spreadPending = false; applySpread(); }
+      }
       this.active = false;
       this.compositor = null;
       this.dragDoc = null;
@@ -9905,7 +9924,7 @@ const KittenRunner = {
   },
   ready(){
     const active = this.getActiveBackend();
-    if(active === 'native-ort' && this.isNative()) return this._nativeReady;
+    if(active === 'native-ort' && this.isNative()) return this._nativeReady || this._workerReady;
     if(active === 'wasm-worker') return this._workerReady;
     return this._nativeReady || this._workerReady || this.installed;
   },
@@ -9935,6 +9954,11 @@ const KittenRunner = {
     this.worker.onerror = (err) => {
       console.warn('TTS Worker error:', err);
       const e = new Error((err && err.message) ? err.message : 'TTS Worker error');
+      const w = this.worker;
+      this.worker = null;
+      this._workerReady = false;
+      this.installed = this._nativeReady;
+      try { if (w) w.terminate(); } catch(_) {}
       for (const [, cb] of this._pending) {
         try { cb.reject(e); } catch(_) {}
       }
@@ -11289,8 +11313,12 @@ const TTS = {
           // means keep waiting; dead means hard-fail.
           this._waitForChunk(gi, gu);
           wavBytes = await this.synthesizeGroup(gi, gu);
+          if(this.paused && wavBytes && this.gen === gu && !this.stopped && this.active){
+            this.pcmCache.set(gi, wavBytes);
+            return;
+          }
           this.pcmCache.delete(gi);
-          if(this.gen !== gu || this.stopped || !this.active) return;
+          if(this.gen !== gu || this.stopped || !this.active || this.paused) return;
           // Only a true null (engine error) is a strike. A 44-byte buffer is
           // a silent chunk — handled by the skip-advance below, never a strike.
           let nulls = !wavBytes ? 1 : 0;
@@ -11321,7 +11349,7 @@ const TTS = {
           this.pumpPrefetch(gu);
           return;
         }
-        if(this._pageEngine === 'kitten'){
+        if(eng === 'kitten' && this._pageEngine !== 'system'){
           const buf = (wavBytes instanceof Uint8Array)
             ? wavBytes.buffer.slice(wavBytes.byteOffset, wavBytes.byteOffset + wavBytes.byteLength) : wavBytes;
           if(buf && buf.byteLength > 0){
@@ -11417,11 +11445,6 @@ const TTS = {
       }
       const locBefore = loc && loc.start ? loc.start.cfi : '';
       await turn(1);
-      // turn() may only ENQUEUE while an animation is in flight, and the
-      // crossfade/slide fx race the relocated event — wait for the
-      // relocation before comparing CFIs, else a slow render reads as
-      // "The end" mid-book.
-      try{ await nextRelocated(1200); }catch(e){}
       const locAfter = (state.rendition && state.rendition.currentLocation && state.rendition.currentLocation().start) ? state.rendition.currentLocation().start.cfi : '';
       if(locBefore && locBefore === locAfter){
         this.stop(true);
@@ -13737,7 +13760,7 @@ function scheduleRailPreview(f){
   });
 }
 rail.addEventListener('pointerdown', e => {
-  if(!state.rendition) return;
+  if(!state.rendition || e.button !== 0) return;
   e.preventDefault();
   railDragging = true;
   railDragRect = rail.getBoundingClientRect();
@@ -13798,8 +13821,9 @@ rail.addEventListener('pointercancel', e => {
 /* swipe over the chrome edges too */
 let psw=null;
 addEventListener('touchstart',e=>{
-  if(e.target.closest && e.target.closest('#topbar,#bottombar,#sheet,#toc,.arrow,#scrim')){psw=null;return;}
+  if(panelsOpen() || (e.target.closest && e.target.closest('#topbar,#bottombar,#sheet,#toc,.arrow,#scrim,#searchDrawer,#helpOverlay,#cmdPalette,#fnPop,#lightbox'))){psw=null;return;}
   if(e.touches.length===1){const t=e.touches[0];psw={x:t.clientX,y:t.clientY,t:Date.now()};}
+  else{psw=null;}
 },{passive:true});
 addEventListener('touchend',e=>{
   if(!psw)return;
@@ -14169,6 +14193,7 @@ async function openEpubPath(path){
   const invoke = tauriInvoke();
   if(!invoke) return;
   openEpubPath._busy = true;
+  let handedToOpenBuffer = false;
   try{
 
     const title = String(path.split(/[\\/]/).pop() || '').replace(/\.(epub|mobi|azw3?)$/i, '').trim() || 'Untitled';
@@ -14176,6 +14201,8 @@ async function openEpubPath(path){
     try{
       const handle = await invoke('book_open', { path });
       if(handle && handle.hash){
+        openEpubPath._busy = false;
+        handedToOpenBuffer = true;
         await openBuffer(null, title, path, null, { url: folioCacheUrl(handle.hash) });
         return;
       }
@@ -14191,7 +14218,8 @@ async function openEpubPath(path){
     if(ipcByteLength(bytes) === 0){ hideLoader(); toast('Could not open that file'); return; }
     const buf = ipcToBuffer(bytes);
 
-
+    openEpubPath._busy = false;
+    handedToOpenBuffer = true;
     await openBuffer(buf, title, path);
   }catch(err){
     console.warn('openEpubPath failed:', err);
@@ -14199,6 +14227,10 @@ async function openEpubPath(path){
     toast('Could not open that file');
   }finally{
     openEpubPath._busy = false;
+    if(!handedToOpenBuffer && !state.loading && window.__folioPendingQueue && window.__folioPendingQueue.length){
+      const next = window.__folioPendingQueue.shift();
+      if(next && next.tauriPath) openEpubPath(next.tauriPath);
+    }
   }
 }
 async function checkStartupFile(){

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -26,7 +26,7 @@ fn first_epub_arg_in(args: impl IntoIterator<Item = String>, cwd: Option<&Path>)
             } else {
                 p.to_path_buf()
             };
-            if resolved.exists() {
+            if resolved.is_file() {
                 return Some(resolved.to_string_lossy().to_string());
             }
         }
@@ -527,7 +527,7 @@ async fn tts_run_inference(
         };
         if needs_reconfig {
             drop(lock);
-            init_or_reconfigure_session(&app, Some(target_threads))?;
+            init_or_reconfigure_session(&app, None)?;
             lock = TTS_SESSION.lock().map_err(|e| format!("Mutex poisoned: {e}"))?;
         }
         let state = lock.as_mut().ok_or_else(|| "TTS session failed to initialize".to_string())?;
@@ -784,7 +784,7 @@ const DISK_CACHE_MAX_BYTES: u64 = 600 * 1024 * 1024; // 600 MB
 const DISK_CACHE_MAX_BOOKS: usize = 30;
 
 pub static ACTIVE_READING_HASH: Mutex<Option<String>> = Mutex::new(None);
-static ACTIVE_BOOK_HASHES: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+static ACTIVE_BOOK_HASHES: Mutex<Option<std::collections::HashMap<String, usize>>> = Mutex::new(None);
 // Debounce flag for the background eviction thread (module-level so the
 // drop guard below can reset it on any exit path, panics included).
 static EVICT_IN_FLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -802,14 +802,21 @@ impl Drop for EvictRunGuard {
 
 pub fn protect_book_hash(hash: &str) {
     if let Ok(mut lock) = ACTIVE_BOOK_HASHES.lock() {
-        lock.get_or_insert_with(HashSet::new).insert(hash.to_string());
+        let map = lock.get_or_insert_with(std::collections::HashMap::new);
+        *map.entry(hash.to_string()).or_insert(0) += 1;
     }
 }
 
 pub fn unprotect_book_hash(hash: &str) {
     if let Ok(mut lock) = ACTIVE_BOOK_HASHES.lock() {
-        if let Some(set) = lock.as_mut() {
-            set.remove(hash);
+        if let Some(map) = lock.as_mut() {
+            if let Some(cnt) = map.get_mut(hash) {
+                if *cnt <= 1 {
+                    map.remove(hash);
+                } else {
+                    *cnt -= 1;
+                }
+            }
         }
     }
 }
@@ -818,7 +825,7 @@ pub fn is_book_hash_protected(hash: &str) -> bool {
     ACTIVE_BOOK_HASHES
         .lock()
         .ok()
-        .and_then(|lock| lock.as_ref().map(|s| s.contains(hash)))
+        .and_then(|lock| lock.as_ref().map(|m| m.get(hash).copied().unwrap_or(0) > 0))
         .unwrap_or(false)
 }
 
@@ -988,11 +995,12 @@ struct PowerState {
 fn read_power_state() -> PowerState {
     use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     let mut st = SYSTEM_POWER_STATUS::default();
+    if unsafe { GetSystemPowerStatus(&mut st) }.is_err() {
+        return PowerState { on_battery: false, percent: 255 };
+    }
     // ACLineStatus: 1 = AC, 0 = battery, 255 = unknown (treated as AC —
     // never degrade on unknown power).
-    let on_battery = unsafe { GetSystemPowerStatus(&mut st) }
-        .map(|_| st.ACLineStatus == 0)
-        .unwrap_or(false);
+    let on_battery = st.ACLineStatus == 0;
     let percent = if st.BatteryLifePercent <= 100 { st.BatteryLifePercent } else { 255 };
     PowerState { on_battery, percent }
 }
@@ -1296,13 +1304,14 @@ fn debug_capture_window(window: tauri::WebviewWindow) -> Option<DebugShot> {
             bi.bmiHeader.biPlanes = 1;
             bi.bmiHeader.biBitCount = 32;
             bi.bmiHeader.biCompression = BI_RGB.0;
-            let buf_len = (hw as usize).checked_mul(hh as usize).and_then(|n| n.checked_mul(4))?;
-            let mut buf = vec![0u8; buf_len];
-            let copied = unsafe {
-                GetDIBits(hdc_half, bmp_half, 0, hh, Some(buf.as_mut_ptr() as *mut core::ffi::c_void), &mut bi, DIB_RGB_COLORS)
-            };
-            if copied == hh as i32 {
-                shot = Some(DebugShot { w: hw, h: hh, b64: b64_encode(&buf) });
+            if let Some(buf_len) = (hw as usize).checked_mul(hh as usize).and_then(|n| n.checked_mul(4)) {
+                let mut buf = vec![0u8; buf_len];
+                let copied = unsafe {
+                    GetDIBits(hdc_half, bmp_half, 0, hh, Some(buf.as_mut_ptr() as *mut core::ffi::c_void), &mut bi, DIB_RGB_COLORS)
+                };
+                if copied == hh as i32 {
+                    shot = Some(DebugShot { w: hw, h: hh, b64: b64_encode(&buf) });
+                }
             }
             unsafe { let _ = SelectObject(hdc_half, old_half); };
             let _ = unsafe { DeleteObject(HGDIOBJ(bmp_half.0)) };

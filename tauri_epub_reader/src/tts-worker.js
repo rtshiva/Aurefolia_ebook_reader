@@ -114,7 +114,7 @@ self.onmessage = async (e) => {
   }
 
   if (data.type === 'CANCEL') {
-    activeRunId = data.runId || 0;
+    activeRunId = Math.max(activeRunId, data.runId || 0);
     queue.length = 0;
     return;
   }
