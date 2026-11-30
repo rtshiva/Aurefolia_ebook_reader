@@ -3594,4 +3594,64 @@ mod tests {
 
         let _ = fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn test_u48_strip_meta_refresh_decodes_entities() {
+        let dec = strip_meta_refresh(r#"<p>a</p><meta http-equiv="&#114;efresh" content="0;url=https://evil.example"><p>b</p>"#);
+        let s1 = std::str::from_utf8(&dec).unwrap();
+        assert!(!s1.contains("meta"), "decimal entity refresh bypassed strip_meta_refresh: {s1}");
+        assert_eq!(s1, "<p>a</p><p>b</p>");
+
+        let hex = strip_meta_refresh(r#"<meta http-equiv="&#x72;efresh" content="0;url=https://evil.example"/>"#);
+        assert_eq!(std::str::from_utf8(&hex).unwrap(), "");
+    }
+
+    #[test]
+    fn test_u49_entity_replacement_arrows() {
+        assert_eq!(entity_replacement("darr"), Some('\u{2193}'));
+        assert_eq!(entity_replacement("uarr"), Some('\u{2191}'));
+    }
+
+    #[test]
+    fn test_u50_chapter_csp_includes_http_tauri_localhost() {
+        let csp = chapter_response_csp();
+        assert!(csp.contains("http://tauri.localhost"), "chapter CSP missing http://tauri.localhost: {csp}");
+    }
+
+    #[test]
+    fn test_u51_sanitize_entry_rejects_nul() {
+        assert_eq!(sanitize_entry("OEBPS/ch1\0.xhtml"), None);
+    }
+
+    #[test]
+    fn test_u52_protect_book_hash_refcounted() {
+        let h = "test_refcount_hash_u52";
+        protect_book_hash(h);
+        protect_book_hash(h);
+        assert!(is_book_hash_protected(h));
+        unprotect_book_hash(h);
+        assert!(is_book_hash_protected(h), "hash must stay protected until all holders drop");
+        unprotect_book_hash(h);
+        assert!(!is_book_hash_protected(h));
+    }
+
+    #[test]
+    fn test_u53_first_epub_arg_in_cwd_and_is_file() {
+        let tmp = std::env::temp_dir().join(format!("folio_u53_cwd_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let dir_epub = tmp.join("folder.epub");
+        fs::create_dir_all(&dir_epub).unwrap();
+        let real_epub = tmp.join("novel.epub");
+        fs::write(&real_epub, b"epub").unwrap();
+
+        let args = vec![
+            "aurefolia.exe".to_string(),
+            "folder.epub".to_string(),
+            "novel.epub".to_string(),
+        ];
+        let picked = first_epub_arg_in(args, Some(&tmp));
+        assert_eq!(picked, Some(real_epub.to_string_lossy().to_string()));
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

@@ -2373,6 +2373,94 @@ mod mobi_fix_tests {
         // on the char boundary where the match starts (你 = 3 bytes each).
         assert_eq!(ci_find("你S你</SCRIPT", "</script"), Some(7));
     }
+
+    #[test]
+    fn test_fix16_clean_chapter_body_utf8_boundary_and_comments() {
+        // Multi-byte UTF-8 straddling the 64KB closing-tag window must not panic
+        let pad = "a".repeat(65534);
+        let input = format!("<script>alert(1)</script>{pad}é<p>ok</p>");
+        let cleaned = clean_chapter_body(&input);
+        assert!(cleaned.ends_with("<p>ok</p>"));
+
+        // Apostrophe inside an HTML comment must not swallow subsequent HTML
+        let commented = "<!-- don't show --><p>visible</p>";
+        assert_eq!(clean_chapter_body(commented), "<p>visible</p>");
+    }
+
+    #[test]
+    fn test_fix17_clean_chapter_body_xml_entities_void_tags_and_ctrl() {
+        let raw = "<html><body>AT&T &nbsp; &mdash; \x00\x0B<wbr><input type=\"text\"></body></html>";
+        let cleaned = clean_chapter_body(raw);
+        assert!(cleaned.contains("AT&amp;T"), "bare & must be escaped: {cleaned}");
+        assert!(cleaned.contains('\u{00a0}'), "&nbsp; must resolve: {cleaned}");
+        assert!(cleaned.contains('\u{2014}'), "&mdash; must resolve: {cleaned}");
+        assert!(!cleaned.contains('\x00') && !cleaned.contains('\x0B'), "XML ctrl chars must be stripped");
+        assert!(!cleaned.contains("<html") && !cleaned.contains("<body"), "wrapper tags must be stripped");
+        assert!(cleaned.contains("<wbr/>") && cleaned.contains("<input type=\"text\"/>"), "void tags must self-close: {cleaned}");
+    }
+
+    #[test]
+    fn test_fix18_rewrite_img_and_a_edge_cases() {
+        let mut m1 = HashMap::new();
+        m1.insert(1usize, "images/img_0001.jpg".to_string());
+        m1.insert(16usize, "images/img_0016.jpg".to_string());
+        let m0 = HashMap::new();
+
+        // kindle:embed:0010 is hex (16), not decimal (10)
+        let embed = rewrite_images_and_links(r#"<img src="kindle:embed:0010">"#, &m1, &m0);
+        assert!(embed.contains("images/img_0016.jpg"), "expected hex 16, got: {embed}");
+
+        // Unquoted src=1 followed by alt="photo" must not corrupt alt
+        let unq = rewrite_images_and_links(r#"<img src=1 alt="photo">"#, &m1, &m0);
+        assert_eq!(unq, r#"<img src="images/img_0001.jpg" alt="photo"/>"#);
+
+        // Quoted alt="src=1" must not be rewritten as src=
+        let quoted_attr = rewrite_images_and_links(r#"<img recindex="1" alt="src=1">"#, &m1, &m0);
+        assert!(quoted_attr.contains(r#"alt="src=1""#) && quoted_attr.contains(r#"src="images/img_0001.jpg""#), "got: {quoted_attr}");
+
+        // Duplicate href must not be emitted when <a> already has href
+        let dup_href = rewrite_images_and_links(r##"<a href="#orig" filepos="100">x</a>"##, &m1, &m0);
+        assert_eq!(dup_href.matches("href=").count(), 1, "got: {dup_href}");
+    }
+
+    #[test]
+    fn test_fix19_exth_cp1252_and_multiple_authors() {
+        let mut rec0 = vec![0u8; 256];
+        // Build EXTH at offset 16 + 116 = 132
+        let mobi_hdr = MobiHeader {
+            header_len: 116,
+            encoding: 1252,
+            ..Default::default()
+        };
+        let mut exth = Vec::new();
+        exth.extend_from_slice(b"EXTH");
+        exth.extend_from_slice(&0u32.to_be_bytes()); // len placeholder
+        exth.extend_from_slice(&2u32.to_be_bytes()); // 2 records
+        // Record 1: Author (100) with CP1252 0x93/0x94 quotes
+        let a1 = b"\x93Alice\x94";
+        exth.extend_from_slice(&100u32.to_be_bytes());
+        exth.extend_from_slice(&((8 + a1.len()) as u32).to_be_bytes());
+        exth.extend_from_slice(a1);
+        // Record 2: Author (100) Bob
+        let a2 = b"Bob";
+        exth.extend_from_slice(&100u32.to_be_bytes());
+        exth.extend_from_slice(&((8 + a2.len()) as u32).to_be_bytes());
+        exth.extend_from_slice(a2);
+        let exth_len = exth.len() as u32;
+        exth[4..8].copy_from_slice(&exth_len.to_be_bytes());
+        rec0.splice(132..132, exth);
+
+        let mut hdr = mobi_hdr;
+        hdr.exth_flags = 0x40;
+        let meta = parse_exth_and_metadata(&rec0, &hdr, "Fallback");
+        assert_eq!(meta.author, "\u{201c}Alice\u{201d}, Bob");
+    }
+
+    #[test]
+    fn test_fix20_extract_chapter_title_strips_inner_tags() {
+        let title = extract_chapter_title(r#"<h1><span id="filepos_1"></span>My Title</h1>"#, 1);
+        assert_eq!(title, "My Title");
+    }
 }
 
 

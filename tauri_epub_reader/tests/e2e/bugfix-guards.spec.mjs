@@ -1,3 +1,4 @@
+/* global effMarginVertical, FOLIO_ENTITIES, ipcToBuffer */
 // Bugfix guards for the 2026-11-10..14 fix batch (commits de477a1, 893e8e3,
 // fcbeebf). Each test replays one bug from that batch that no other spec
 // pins; the expected values are derived from the live code at HEAD 6f5b526.
@@ -1114,4 +1115,102 @@ test('BUG34 isImageOnlyDoc edges: icon filter, single-substantial-image rule, co
   expect(r.coverLongText, 'cover class cannot rescue text beyond the 30-char allowance').toBe(false);
   expect(r.coverHeading, 'any heading/figcaption/table refutes even on a cover').toBe(false);
   expect(r.noImages, 'no images at all -> false').toBe(false);
+});
+
+test('BUG35 sanitizers block SVG lowercase script, SVG/XHTML data URIs, ctrl-char stylesheet URLs, and // image URLs', async ({ page }) => {
+  await fresh(page);
+  const r = await page.evaluate(() => {
+    const svgXss = sanitizeChapterHtml('<svg><script>window.__xss=1</script></svg><p>ok</p>');
+    const xhtmlHref = sanitizeChapterHtml('<a href="data:application/xhtml+xml,<html/>">x</a>');
+    const svgHref = sanitizeChapterHtml('<a href="data:image/svg+xml,<svg/>">y</a>');
+    const ctrlCss = isSafeStylesheetUrl('\u0001javascript:alert(1)');
+    const protoImg = isSafeImageUrl('//evil.example/a.png');
+    return { svgXss, xhtmlHref, svgHref, ctrlCss, protoImg };
+  });
+  expect(r.svgXss.toLowerCase()).not.toContain('<script');
+  expect(r.xhtmlHref.toLowerCase()).not.toContain('data:application/xhtml+xml');
+  expect(r.svgHref.toLowerCase()).not.toContain('data:image/svg+xml');
+  expect(r.ctrlCss).toBe(false);
+  expect(r.protoImg).toBe(false);
+});
+
+test('BUG36 FOLIO_ENTITIES darr/uarr codepoints and effMarginVertical(0)', async ({ page }) => {
+  await fresh(page);
+  const r = await page.evaluate(() => {
+    const prevAuto = settings.marginAuto;
+    const prevMV = settings.marginVertical;
+    settings.marginAuto = false;
+    settings.marginVertical = 0;
+    const mv = effMarginVertical();
+    settings.marginAuto = prevAuto;
+    settings.marginVertical = prevMV;
+    return { darr: FOLIO_ENTITIES.darr, uarr: FOLIO_ENTITIES.uarr, mv };
+  });
+  expect(r.darr).toBe(8595);
+  expect(r.uarr).toBe(8593);
+  expect(r.mv).toBe(0);
+});
+
+test('BUG37 ipcToBuffer slices non-zero byteOffset sub-views accurately', async ({ page }) => {
+  await fresh(page);
+  const r = await page.evaluate(() => {
+    const backing = new Uint8Array([10, 20, 30, 40, 50]);
+    const sub = backing.subarray(1, 4); // [20, 30, 40]
+    const out = new Uint8Array(ipcToBuffer(sub));
+    return Array.from(out);
+  });
+  expect(r).toEqual([20, 30, 40]);
+});
+
+test('BUG38 StoreKV.del prevents hydrate from resurrecting deleted keys', async ({ page }) => {
+  await fresh(page);
+  const r = await page.evaluate(async () => {
+    await StoreKV.init();
+    await StoreKV.idbPut('bug38-del', { v: 1 });
+    StoreKV.del('bug38-del');
+    await StoreKV.hydrate();
+    return StoreKV.get('bug38-del');
+  });
+  expect(r).toBeUndefined();
+});
+
+test('BUG39 TTS.speakNext plays Kitten under fastest policy and pause mid-synth does not demote', async ({ page }) => {
+  await fresh(page);
+  const r = await page.evaluate(async () => {
+    const origEngine = TTS.engine;
+    const origPageEngine = TTS._pageEngine;
+    const origSynth = TTS.synthesizeGroup;
+    const origPlay = TTS.playWav;
+    const origWeb = TTS.speakWebSpeech;
+    let played = 0;
+    let webFallback = 0;
+    try {
+      TTS.active = true; TTS.paused = false; TTS.stopped = false;
+      TTS.gen = 42;
+      TTS.engine = 'kitten';
+      TTS._pageEngine = null; // fastest policy
+      TTS.sents = [{ text: 'Hello.', el: null }];
+      TTS.groups = [{ start: 0, end: 0, isHeading: false }];
+      TTS.si = 0;
+      TTS.synthesizeGroup = async () => new Uint8Array(100);
+      TTS.playWav = async () => { played++; return true; };
+      TTS.speakWebSpeech = () => { webFallback++; };
+      await TTS.speakNext();
+
+      // Now test pause mid-synth: should not call playWav or demote _pageEngine
+      TTS._pageEngine = 'kitten';
+      TTS.synthesizeGroup = async () => { TTS.paused = true; return new Uint8Array(100); };
+      await TTS.speakNext();
+      return { played, webFallback, pageEngineAfterPause: TTS._pageEngine, cached: TTS.pcmCache.has(0) };
+    } finally {
+      TTS.engine = origEngine; TTS._pageEngine = origPageEngine;
+      TTS.synthesizeGroup = origSynth; TTS.playWav = origPlay; TTS.speakWebSpeech = origWeb;
+      TTS.active = false; TTS.paused = false; TTS.stopped = true;
+      TTS.pcmCache.clear();
+    }
+  });
+  expect(r.played).toBe(1);
+  expect(r.webFallback).toBe(0);
+  expect(r.pageEngineAfterPause).toBe('kitten');
+  expect(r.cached).toBe(true);
 });
