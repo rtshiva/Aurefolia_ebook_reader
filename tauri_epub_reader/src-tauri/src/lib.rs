@@ -8,6 +8,12 @@ use std::time::SystemTime;
 use tauri::Manager;
 
 pub mod mobi;
+pub mod protocol;
+pub mod tts;
+pub mod xml_entities;
+
+pub use protocol::*;
+pub use tts::*;
 
 #[tauri::command]
 fn get_initial_file() -> Option<String> {
@@ -101,7 +107,11 @@ impl BookCache {
             }
             bytes
         };
-        Some(Arc::try_unwrap(bytes_arc).unwrap_or_else(|a| (*a).clone()))
+        Some((*bytes_arc).clone())
+    }
+
+    pub fn max_bytes(&self) -> usize {
+        self.inner.lock().map(|i| i.max_bytes).unwrap_or(0)
     }
 
     pub fn put(&self, path: String, meta: &fs::Metadata, bytes: Vec<u8>) {
@@ -244,7 +254,9 @@ async fn read_file_bytes(
         if bytes.len() as u64 > MAX_BOOK_FILE_BYTES {
             return Err("File exceeds maximum allowable size (512 MB)".to_string());
         }
-        cache.put(clean_str, &meta, bytes.clone());
+        if bytes.len() <= cache.max_bytes() {
+            cache.put(clean_str, &meta, bytes.clone());
+        }
         Ok(tauri::ipc::Response::new(bytes))
     })
     .await
@@ -257,325 +269,6 @@ fn pick_file() -> Option<String> {
         .add_filter("E-Books (*.epub, *.mobi, *.azw3)", &["epub", "mobi", "azw", "azw3"])
         .pick_file();
     file.map(|p| p.to_string_lossy().to_string())
-}
-
-// ---------------- Native KittenTTS Inference ----------------
-
-pub fn float32_to_wav_bytes(samples: &[f32], sample_rate: u32) -> Vec<u8> {
-    let num_samples = samples.len();
-    let data_len = num_samples * 2;
-    let mut wav = Vec::with_capacity(44 + data_len);
-
-    // RIFF header
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&((36 + data_len) as u32).to_le_bytes());
-    wav.extend_from_slice(b"WAVE");
-
-    // fmt subchunk
-    wav.extend_from_slice(b"fmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());  // 1 = PCM
-    wav.extend_from_slice(&1u16.to_le_bytes());  // 1 = mono
-    wav.extend_from_slice(&sample_rate.to_le_bytes());
-    let byte_rate = sample_rate * 2;
-    wav.extend_from_slice(&byte_rate.to_le_bytes());
-    wav.extend_from_slice(&2u16.to_le_bytes());  // block align
-    wav.extend_from_slice(&16u16.to_le_bytes()); // 16-bit
-
-    // data subchunk
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&(data_len as u32).to_le_bytes());
-
-    for &s in samples {
-        let clamped = s.clamp(-1.0, 1.0);
-        let sample_i16 = if clamped < 0.0 {
-            (clamped * 32768.0) as i16
-        } else {
-            (clamped * 32767.0) as i16
-        };
-        wav.extend_from_slice(&sample_i16.to_le_bytes());
-    }
-
-    wav
-}
-
-pub fn resolve_tts_model_path(app: &tauri::AppHandle) -> Option<PathBuf> {
-    // 1. Bundle resource directory: app.path().resource_dir()
-    if let Ok(res_dir) = app.path().resource_dir() {
-        let p = res_dir.join("models").join("kitten_tts_mini_v0_8.onnx");
-        if p.is_file() {
-            return Some(p);
-        }
-        let p2 = res_dir.join("kitten_tts_mini_v0_8.onnx");
-        if p2.is_file() {
-            return Some(p2);
-        }
-    }
-    // 2. Relative to current executable
-    if let Ok(exe_path) = std::env::current_exe() {
-        if let Some(exe_dir) = exe_path.parent() {
-            let p = exe_dir.join("models").join("kitten_tts_mini_v0_8.onnx");
-            if p.is_file() {
-                return Some(p);
-            }
-            let p2 = exe_dir.join("kitten_tts_mini_v0_8.onnx");
-            if p2.is_file() {
-                return Some(p2);
-            }
-            // If running target/release/app.exe or target/debug/app.exe -> src-tauri/models
-            if let Some(target_dir) = exe_dir.parent() {
-                if let Some(src_tauri_dir) = target_dir.parent() {
-                    let p3 = src_tauri_dir.join("models").join("kitten_tts_mini_v0_8.onnx");
-                    if p3.is_file() {
-                        return Some(p3);
-                    }
-                }
-            }
-        }
-    }
-    // 3. Dev / working directory relative paths
-    for candidate in [
-        "models/kitten_tts_mini_v0_8.onnx",
-        "src-tauri/models/kitten_tts_mini_v0_8.onnx",
-        "../src-tauri/models/kitten_tts_mini_v0_8.onnx",
-    ] {
-        let p = PathBuf::from(candidate);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    // 4. App data directory
-    if let Ok(data_dir) = app.path().app_data_dir() {
-        let p = data_dir.join("models").join("kitten_tts_mini_v0_8.onnx");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    None
-}
-
-#[derive(serde::Serialize, Clone, Debug, PartialEq)]
-pub struct TtsBackendInfo {
-    pub backend: String,
-    pub logical_cores: usize,
-    pub configured_threads: usize,
-}
-
-struct TtsSessionState {
-    session: ort::session::Session,
-    configured_threads: usize,
-}
-
-static TTS_SESSION: std::sync::Mutex<Option<TtsSessionState>> = std::sync::Mutex::new(None);
-static TTS_DESIRED_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-static ORT_ENV: std::sync::OnceLock<Result<ort::environment::Environment, String>> = std::sync::OnceLock::new();
-
-fn default_tts_threads() -> usize {
-    std::thread::available_parallelism()
-        .map(|n| (n.get() / 2).clamp(2, 8))
-        .unwrap_or(4)
-}
-
-fn get_logical_cores() -> usize {
-    std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-}
-
-fn get_target_threads(desired: Option<usize>) -> usize {
-    match desired {
-        Some(t) if t > 0 => t.clamp(1, 16),
-        _ => {
-            let stored = TTS_DESIRED_THREADS.load(std::sync::atomic::Ordering::Relaxed);
-            if stored > 0 {
-                stored
-            } else {
-                default_tts_threads()
-            }
-        }
-    }
-}
-
-fn init_or_reconfigure_session(
-    app: &tauri::AppHandle,
-    desired_threads: Option<usize>,
-) -> Result<TtsBackendInfo, String> {
-    let logical_cores = get_logical_cores();
-    let target_threads = get_target_threads(desired_threads);
-    TTS_DESIRED_THREADS.store(target_threads, std::sync::atomic::Ordering::SeqCst);
-
-    let mut lock = TTS_SESSION.lock().map_err(|e| format!("Mutex poisoned: {e}"))?;
-
-    if let Some(ref current) = *lock {
-        if current.configured_threads == target_threads {
-            return Ok(TtsBackendInfo {
-                backend: "native-rust-ort".to_string(),
-                logical_cores,
-                configured_threads: target_threads,
-            });
-        }
-    }
-
-    let model_path = resolve_tts_model_path(app)
-        .ok_or_else(|| "KittenTTS model file kitten_tts_mini_v0_8.onnx not found".to_string())?;
-
-    let env = ORT_ENV
-        .get_or_init(|| {
-            ort::init()
-                .with_name("FolioTTS")
-                .build()
-                .map_err(|e| format!("Failed to initialize ORT environment: {e}"))
-        })
-        .as_ref()
-        .map_err(|e| e.clone())?;
-
-    let session = ort::session::Session::builder(env)
-        .map_err(|e| format!("Failed to create ORT SessionBuilder: {e}"))?
-        .with_intra_threads(target_threads)
-        .map_err(|e| format!("Failed to set intra threads: {e}"))?
-        .commit_from_file(model_path)
-        .map_err(|e| format!("Failed to load ONNX model: {e}"))?;
-
-    *lock = Some(TtsSessionState {
-        session,
-        configured_threads: target_threads,
-    });
-
-    Ok(TtsBackendInfo {
-        backend: "native-rust-ort".to_string(),
-        logical_cores,
-        configured_threads: target_threads,
-    })
-}
-
-#[tauri::command]
-fn tts_get_backend_info() -> TtsBackendInfo {
-    let logical_cores = get_logical_cores();
-    let desired = TTS_DESIRED_THREADS.load(std::sync::atomic::Ordering::Relaxed);
-    let configured_threads = if desired > 0 {
-        desired
-    } else if let Ok(lock) = TTS_SESSION.try_lock() {
-        if let Some(ref state) = *lock {
-            state.configured_threads
-        } else {
-            default_tts_threads()
-        }
-    } else {
-        default_tts_threads()
-    };
-    TtsBackendInfo {
-        backend: "native-rust-ort".to_string(),
-        logical_cores,
-        configured_threads,
-    }
-}
-
-#[tauri::command]
-async fn tts_configure_backend(
-    app: tauri::AppHandle,
-    threads: Option<usize>,
-) -> Result<TtsBackendInfo, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let logical_cores = get_logical_cores();
-        let target_threads = match threads {
-            Some(t) if t > 0 => t.clamp(1, 16),
-            _ => default_tts_threads(),
-        };
-        TTS_DESIRED_THREADS.store(target_threads, std::sync::atomic::Ordering::SeqCst);
-
-        // Non-blocking try: if lock is available, reconfigure immediately.
-        // If active inference is currently in-flight, return immediately without blocking;
-        // target_threads is recorded and will seamlessly apply on the next inference turn.
-        if let Ok(lock) = TTS_SESSION.try_lock() {
-            if let Some(ref current) = *lock {
-                if current.configured_threads == target_threads {
-                    return Ok(TtsBackendInfo {
-                        backend: "native-rust-ort".to_string(),
-                        logical_cores,
-                        configured_threads: target_threads,
-                    });
-                }
-            }
-            drop(lock);
-            init_or_reconfigure_session(&app, Some(target_threads))
-        } else {
-            Ok(TtsBackendInfo {
-                backend: "native-rust-ort".to_string(),
-                logical_cores,
-                configured_threads: target_threads,
-            })
-        }
-    })
-    .await
-    .map_err(|e| format!("Configure backend task failed: {e}"))?
-}
-
-#[tauri::command]
-async fn tts_run_inference(
-    app: tauri::AppHandle,
-    input_ids: Vec<i64>,
-    style: Vec<f32>,
-    style_shape: Option<Vec<usize>>,
-    speed: Option<f32>,
-) -> Result<tauri::ipc::Response, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let target_threads = get_target_threads(None);
-        let mut lock = TTS_SESSION.lock().map_err(|e| format!("Mutex poisoned: {e}"))?;
-        let needs_reconfig = match *lock {
-            Some(ref state) => state.configured_threads != target_threads,
-            None => true,
-        };
-        if needs_reconfig {
-            drop(lock);
-            init_or_reconfigure_session(&app, None)?;
-            lock = TTS_SESSION.lock().map_err(|e| format!("Mutex poisoned: {e}"))?;
-        }
-        let state = lock.as_mut().ok_or_else(|| "TTS session failed to initialize".to_string())?;
-
-        let seq_len = input_ids.len();
-        if seq_len == 0 {
-            return Err("input_ids cannot be empty".to_string());
-        }
-
-        let style_dim = if let Some(ref sh) = style_shape {
-            if sh.len() >= 2 { sh[1] } else { style.len() }
-        } else {
-            style.len()
-        };
-
-        let speed_val = speed.unwrap_or(1.0);
-        if !speed_val.is_finite() || speed_val <= 0.0 {
-            return Err("Invalid speech rate".to_string());
-        }
-        let speed_val = speed_val.clamp(0.5, 2.0);
-
-        use ort::value::Tensor;
-        let input_ids_tensor = Tensor::from_array(([1usize, seq_len], input_ids.into_boxed_slice()))
-            .map_err(|e| format!("Failed to create input_ids tensor: {e}"))?;
-        let style_tensor = Tensor::from_array(([1usize, style_dim], style.into_boxed_slice()))
-            .map_err(|e| format!("Failed to create style tensor: {e}"))?;
-        let speed_tensor = Tensor::from_array(([1usize], vec![speed_val].into_boxed_slice()))
-            .map_err(|e| format!("Failed to create speed tensor: {e}"))?;
-
-        let outputs = state.session.run(ort::inputs![
-            "input_ids" => input_ids_tensor,
-            "style" => style_tensor,
-            "speed" => speed_tensor,
-        ]).map_err(|e| format!("ONNX inference error: {e}"))?;
-
-        let (_, output_val) = outputs.into_iter().next().ok_or("No output tensor from TTS model")?;
-        let (_shape, slice) = output_val.try_extract_tensor::<f32>()
-            .map_err(|e| format!("Failed to extract audio tensor: {e}"))?;
-
-        const AUDIO_TRIM: usize = 5000;
-        let trimmed_len = slice.len().saturating_sub(AUDIO_TRIM);
-        let samples = &slice[..trimmed_len];
-
-        let wav_bytes = float32_to_wav_bytes(samples, 24000);
-        Ok(tauri::ipc::Response::new(wav_bytes))
-    })
-    .await
-    .map_err(|e| format!("Inference task failed: {e}"))?
 }
 
 // ---------------- P-A: Disk cache for unzipped books ----------------
@@ -698,13 +391,23 @@ pub fn unzip_epub(
     meta: &fs::Metadata,
     mtime_ms: u128,
 ) -> Result<BookManifest, String> {
+    let file = fs::File::open(epub_path).map_err(|e| format!("Cannot open epub file: {}", e))?;
+    unzip_epub_file(file, target_dir, orig_path, meta, mtime_ms)
+}
+
+fn unzip_epub_file(
+    file: fs::File,
+    target_dir: &Path,
+    orig_path: &str,
+    meta: &fs::Metadata,
+    mtime_ms: u128,
+) -> Result<BookManifest, String> {
     // Zip-bomb guards: a malicious EPUB must not fill the disk. The on-disk
     // cache is capped at 600 MB across books, but extraction happens before
     // eviction runs — so bound the extraction itself.
     const MAX_FILES: usize = 20000;
     const MAX_FILE_BYTES: u64 = 100 * 1024 * 1024; // 100 MB single entry
     const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024; // 512 MB uncompressed total
-    let file = fs::File::open(epub_path).map_err(|e| format!("Cannot open epub file: {}", e))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Cannot read zip archive: {}", e))?;
     if archive.len() > MAX_FILES {
         return Err(format!(
@@ -959,22 +662,34 @@ fn apply_display_awake(_enabled: bool) -> Result<(), String> {
 /// Hold the display awake while read-aloud plays; release on pause/stop.
 /// Platform-neutral name: macOS/Linux get a no-op until wired to their
 /// power APIs (IOPMAssertion / DPMS).
+#[cfg(windows)]
+static DESIRED_POWER_AWAKE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[tauri::command]
 fn power_keep_awake(enabled: bool, app: tauri::AppHandle) -> Result<bool, String> {
     #[cfg(windows)]
     {
-        if POWER_AWAKE.load(std::sync::atomic::Ordering::SeqCst) == enabled {
+        let prev_desired = DESIRED_POWER_AWAKE.swap(enabled, std::sync::atomic::Ordering::SeqCst);
+        if prev_desired == enabled && POWER_AWAKE.load(std::sync::atomic::Ordering::SeqCst) == enabled {
             return Ok(enabled);
         }
     }
     app.run_on_main_thread(move || {
-        if let Err(e) = apply_display_awake(enabled) {
-            log::warn!("power_keep_awake({enabled}): {e}");
+        #[cfg(windows)]
+        let target = DESIRED_POWER_AWAKE.load(std::sync::atomic::Ordering::SeqCst);
+        #[cfg(not(windows))]
+        let target = enabled;
+        match apply_display_awake(target) {
+            Ok(()) => {
+                #[cfg(windows)]
+                POWER_AWAKE.store(target, std::sync::atomic::Ordering::SeqCst);
+            }
+            Err(e) => {
+                log::warn!("power_keep_awake({target}): {e}");
+            }
         }
     })
     .map_err(|e| e.to_string())?;
-    #[cfg(windows)]
-    POWER_AWAKE.store(enabled, std::sync::atomic::Ordering::SeqCst);
     Ok(enabled)
 }
 
@@ -1253,6 +968,9 @@ fn b64_encode(data: &[u8]) -> String {
 #[cfg(windows)]
 #[tauri::command]
 fn debug_capture_window(window: tauri::WebviewWindow) -> Option<DebugShot> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::{
         CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
@@ -1336,12 +1054,52 @@ fn b64_encode(_data: &[u8]) -> String {
     String::new()
 }
 
+static BOOK_OPEN_LOCKS: std::sync::OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+    std::sync::OnceLock::new();
+
+fn acquire_book_open_lock(hash: &str) -> Arc<Mutex<()>> {
+    let map = BOOK_OPEN_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
+    guard
+        .entry(hash.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+fn extract_book_into_cache(
+    file: fs::File,
+    clean_path: &Path,
+    target_dir: &Path,
+    clean_str: &str,
+    meta: &fs::Metadata,
+    mtime_ms: u128,
+    is_mobi: bool,
+) -> Result<BookManifest, String> {
+    if target_dir.exists() {
+        let _ = fs::remove_dir_all(target_dir);
+    }
+    fs::create_dir_all(target_dir).map_err(|e| format!("Cannot create cache dir: {}", e))?;
+    let res = if is_mobi {
+        mobi::unpack_mobi(clean_path, target_dir, clean_str, meta, mtime_ms)
+    } else {
+        unzip_epub_file(file, target_dir, clean_str, meta, mtime_ms)
+    };
+    if res.is_err() {
+        let _ = fs::remove_dir_all(target_dir);
+    }
+    res
+}
+
 #[tauri::command]
 async fn book_open(path: String, app: tauri::AppHandle) -> Result<BookHandle, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let clean_path = validate_book_path(&path)?;
         let clean_str = clean_path.to_string_lossy().to_string();
-        let meta = fs::metadata(&clean_path).map_err(|e| format!("Cannot read file metadata: {}", e))?;
+        let file = fs::File::open(&clean_path)
+            .map_err(|e| format!("Cannot open book file: {}", e))?;
+        let meta = file
+            .metadata()
+            .map_err(|e| format!("Cannot read file metadata: {}", e))?;
         if meta.len() > MAX_BOOK_FILE_BYTES {
             return Err("Book file exceeds maximum allowable size (512 MB)".to_string());
         }
@@ -1360,6 +1118,9 @@ async fn book_open(path: String, app: tauri::AppHandle) -> Result<BookHandle, St
         let lower = clean_str.to_lowercase();
         let is_mobi = lower.ends_with(".mobi") || lower.ends_with(".azw") || lower.ends_with(".azw3");
 
+        let open_lock = acquire_book_open_lock(&hash);
+        let _open_guard = open_lock.lock().unwrap_or_else(|p| p.into_inner());
+
         let manifest_path = target_dir.join("manifest.json");
         let manifest = if manifest_path.exists() {
             match fs::read(&manifest_path).ok().and_then(|b| serde_json::from_slice::<BookManifest>(&b).ok()) {
@@ -1372,27 +1133,12 @@ async fn book_open(path: String, app: tauri::AppHandle) -> Result<BookHandle, St
                     let _ = fs::write(target_dir.join("atime"), now.to_string());
                     m
                 }
-                _ => {
-                    let _ = fs::remove_dir_all(&target_dir);
-                    fs::create_dir_all(&target_dir).map_err(|e| format!("Cannot create cache dir: {}", e))?;
-                    if is_mobi {
-                        mobi::unpack_mobi(&clean_path, &target_dir, &clean_str, &meta, mtime_ms)?
-                    } else {
-                        unzip_epub(&clean_path, &target_dir, &clean_str, &meta, mtime_ms)?
-                    }
-                }
+                _ => extract_book_into_cache(file, &clean_path, &target_dir, &clean_str, &meta, mtime_ms, is_mobi)?,
             }
         } else {
-            if target_dir.exists() {
-                let _ = fs::remove_dir_all(&target_dir);
-            }
-            fs::create_dir_all(&target_dir).map_err(|e| format!("Cannot create cache dir: {}", e))?;
-            if is_mobi {
-                mobi::unpack_mobi(&clean_path, &target_dir, &clean_str, &meta, mtime_ms)?
-            } else {
-                unzip_epub(&clean_path, &target_dir, &clean_str, &meta, mtime_ms)?
-            }
+            extract_book_into_cache(file, &clean_path, &target_dir, &clean_str, &meta, mtime_ms, is_mobi)?
         };
+        drop(_open_guard);
 
         // Spawn background eviction — debounced: rapid book_open calls must not
         // stack eviction threads each walking the whole cache tree.
@@ -1425,445 +1171,6 @@ async fn book_open(path: String, app: tauri::AppHandle) -> Result<BookHandle, St
     .map_err(|e| e.to_string())?
 }
 
-fn percent_decode(s: &str) -> String {
-    let mut bytes = Vec::new();
-    let mut chars = s.bytes();
-    while let Some(b) = chars.next() {
-        if b == b'%' {
-            if let Some(h1) = chars.next() {
-                if let Some(h2) = chars.next() {
-                    if let Ok(val) = u8::from_str_radix(std::str::from_utf8(&[h1, h2]).unwrap_or(""), 16) {
-                        bytes.push(val);
-                        continue;
-                    }
-                    bytes.push(b'%');
-                    bytes.push(h1);
-                    bytes.push(h2);
-                    continue;
-                }
-                bytes.push(b'%');
-                bytes.push(h1);
-                continue;
-            }
-            bytes.push(b'%');
-        } else {
-            bytes.push(b);
-        }
-    }
-    String::from_utf8_lossy(&bytes).to_string()
-}
-
-/// Named-entity table mirroring the frontend FOLIO_ENTITIES map: books
-/// commonly carry named HTML entities (&nbsp; &mdash; ...) that strict XML
-/// parsing rejects as undefined references.
-fn entity_replacement(name: &str) -> Option<char> {
-    Some(match name {
-        "nbsp" => '\u{a0}',
-        "iexcl" => '\u{a1}',
-        "cent" => '\u{a2}',
-        "pound" => '\u{a3}',
-        "curren" => '\u{a4}',
-        "yen" => '\u{a5}',
-        "brvbar" => '\u{a6}',
-        "sect" => '\u{a7}',
-        "uml" => '\u{a8}',
-        "copy" => '\u{a9}',
-        "ordf" => '\u{aa}',
-        "laquo" => '\u{ab}',
-        "not" => '\u{ac}',
-        "shy" => '\u{ad}',
-        "reg" => '\u{ae}',
-        "macr" => '\u{af}',
-        "deg" => '\u{b0}',
-        "plusmn" => '\u{b1}',
-        "sup2" => '\u{b2}',
-        "sup3" => '\u{b3}',
-        "acute" => '\u{b4}',
-        "micro" => '\u{b5}',
-        "para" => '\u{b6}',
-        "middot" => '\u{b7}',
-        "cedil" => '\u{b8}',
-        "sup1" => '\u{b9}',
-        "ordm" => '\u{ba}',
-        "raquo" => '\u{bb}',
-        "frac14" => '\u{bc}',
-        "frac12" => '\u{bd}',
-        "frac34" => '\u{be}',
-        "iquest" => '\u{bf}',
-        "Agrave" => '\u{c0}',
-        "Aacute" => '\u{c1}',
-        "Acirc" => '\u{c2}',
-        "Atilde" => '\u{c3}',
-        "Auml" => '\u{c4}',
-        "Aring" => '\u{c5}',
-        "AElig" => '\u{c6}',
-        "Ccedil" => '\u{c7}',
-        "Egrave" => '\u{c8}',
-        "Eacute" => '\u{c9}',
-        "Ecirc" => '\u{ca}',
-        "Euml" => '\u{cb}',
-        "Igrave" => '\u{cc}',
-        "Iacute" => '\u{cd}',
-        "Icirc" => '\u{ce}',
-        "Iuml" => '\u{cf}',
-        "ETH" => '\u{d0}',
-        "Ntilde" => '\u{d1}',
-        "Ograve" => '\u{d2}',
-        "Oacute" => '\u{d3}',
-        "Ocirc" => '\u{d4}',
-        "Otilde" => '\u{d5}',
-        "Ouml" => '\u{d6}',
-        "times" => '\u{d7}',
-        "Oslash" => '\u{d8}',
-        "Ugrave" => '\u{d9}',
-        "Uacute" => '\u{da}',
-        "Ucirc" => '\u{db}',
-        "Uuml" => '\u{dc}',
-        "Yacute" => '\u{dd}',
-        "THORN" => '\u{de}',
-        "szlig" => '\u{df}',
-        "agrave" => '\u{e0}',
-        "aacute" => '\u{e1}',
-        "acirc" => '\u{e2}',
-        "atilde" => '\u{e3}',
-        "auml" => '\u{e4}',
-        "aring" => '\u{e5}',
-        "aelig" => '\u{e6}',
-        "ccedil" => '\u{e7}',
-        "egrave" => '\u{e8}',
-        "eacute" => '\u{e9}',
-        "ecirc" => '\u{ea}',
-        "euml" => '\u{eb}',
-        "igrave" => '\u{ec}',
-        "iacute" => '\u{ed}',
-        "icirc" => '\u{ee}',
-        "iuml" => '\u{ef}',
-        "eth" => '\u{f0}',
-        "ntilde" => '\u{f1}',
-        "ograve" => '\u{f2}',
-        "oacute" => '\u{f3}',
-        "ocirc" => '\u{f4}',
-        "otilde" => '\u{f5}',
-        "ouml" => '\u{f6}',
-        "divide" => '\u{f7}',
-        "oslash" => '\u{f8}',
-        "ugrave" => '\u{f9}',
-        "uacute" => '\u{fa}',
-        "ucirc" => '\u{fb}',
-        "uuml" => '\u{fc}',
-        "yacute" => '\u{fd}',
-        "thorn" => '\u{fe}',
-        "yuml" => '\u{ff}',
-        "OElig" => '\u{152}',
-        "oelig" => '\u{153}',
-        "Scaron" => '\u{160}',
-        "scaron" => '\u{161}',
-        "Yuml" => '\u{178}',
-        "fnof" => '\u{192}',
-        "circ" => '\u{2c6}',
-        "tilde" => '\u{2dc}',
-        "ensp" => '\u{2002}',
-        "emsp" => '\u{2003}',
-        "thinsp" => '\u{2009}',
-        "zwnj" => '\u{200c}',
-        "zwj" => '\u{200d}',
-        "lrm" => '\u{200e}',
-        "rlm" => '\u{200f}',
-        "ndash" => '\u{2013}',
-        "mdash" => '\u{2014}',
-        "lsquo" => '\u{2018}',
-        "rsquo" => '\u{2019}',
-        "sbquo" => '\u{201a}',
-        "ldquo" => '\u{201c}',
-        "rdquo" => '\u{201d}',
-        "bdquo" => '\u{201e}',
-        "dagger" => '\u{2020}',
-        "Dagger" => '\u{2021}',
-        "bull" => '\u{2022}',
-        "hellip" => '\u{2026}',
-        "permil" => '\u{2030}',
-        "prime" => '\u{2032}',
-        "Prime" => '\u{2033}',
-        "lsaquo" => '\u{2039}',
-        "rsaquo" => '\u{203a}',
-        "oline" => '\u{203e}',
-        "frasl" => '\u{2044}',
-        "euro" => '\u{20ac}',
-        "trade" => '\u{2122}',
-        "larr" => '\u{2190}',
-        "uarr" => '\u{2191}',
-        "rarr" => '\u{2192}',
-        "darr" => '\u{2193}',
-        "harr" => '\u{2194}',
-        "crarr" => '\u{21b5}',
-        "minus" => '\u{2212}',
-        "radic" => '\u{221a}',
-        "infin" => '\u{221e}',
-        "asymp" => '\u{2248}',
-        "ne" => '\u{2260}',
-        "le" => '\u{2264}',
-        "ge" => '\u{2265}',
-        "sdot" => '\u{22c5}',
-        "loz" => '\u{25ca}',
-        "spades" => '\u{2660}',
-        "clubs" => '\u{2663}',
-        "hearts" => '\u{2665}',
-        "diams" => '\u{2666}',
-        _ => return None,
-    })
-}
-
-/// Repair bare ampersands and named/unknown entities so a chapter parses
-/// as strict XML: known named entities become their literal characters,
-/// unknown names and stray '&' are escaped, numeric references pass
-/// through. CDATA sections hold literal JS/CSS and are copied untouched.
-fn fix_entities(text: &str) -> String {
-    if !text.contains('&') {
-        return text.to_string();
-    }
-    let mut out = String::with_capacity(text.len() + 64);
-    let mut i = 0usize;
-    while i < text.len() {
-        if text[i..].starts_with("<![CDATA[") {
-            match text[i..].find("]]>") {
-                Some(p) => {
-                    let end = i + p + 3;
-                    out.push_str(&text[i..end]);
-                    i = end;
-                }
-                None => {
-                    out.push_str(&text[i..]);
-                    break;
-                }
-            }
-            continue;
-        }
-        if !text[i..].starts_with('&') {
-            let remaining = &text[i..];
-            let next_pos = match (remaining.find('&'), remaining.find("<![CDATA[")) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (Some(a), None) => Some(a),
-                (None, Some(b)) => Some(b),
-                (None, None) => None,
-            };
-            match next_pos {
-                Some(offset) if offset > 0 => {
-                    out.push_str(&text[i..i + offset]);
-                    i += offset;
-                    continue;
-                }
-                Some(_) => {} // at '&' or '<![CDATA['
-                None => {
-                    out.push_str(&text[i..]);
-                    break;
-                }
-            }
-        }
-        let rest = &text[i + 1..];
-        let mut replaced: Option<String> = None;
-        let first = rest.chars().next();
-        match first {
-            Some('#') => {
-                let hex = rest[1..].starts_with('x') || rest[1..].starts_with('X');
-                let digits_start = 1 + if hex { 1 } else { 0 };
-                let digits: String = rest[digits_start..]
-                    .chars()
-                    .take_while(|c| if hex { c.is_ascii_hexdigit() } else { c.is_ascii_digit() })
-                    .collect();
-                let well_formed = !digits.is_empty()
-                    && rest[digits_start + digits.len()..].starts_with(';');
-                if well_formed {
-                    // Form alone isn't enough: XML rejects codepoint 0,
-                    // surrogates and anything above U+10FFFF, and producers
-                    // emit &#0; in the wild — a served chapter carrying one
-                    // is a fatal parse error. Rewrite invalid refs to U+FFFD.
-                    let cp = u32::from_str_radix(&digits, if hex { 16 } else { 10 }).unwrap_or(0x110000);
-                    let valid = cp != 0 && !(0xD800..=0xDFFF).contains(&cp) && cp <= 0x10FFFF;
-                    let consumed = 1 + digits_start + digits.len() + 1;
-                    if valid {
-                        out.push_str(&text[i..i + consumed]);
-                    } else {
-                        out.push('\u{FFFD}');
-                    }
-                    i += consumed;
-                } else {
-                    replaced = Some("&amp;".to_string());
-                }
-            }
-            Some(c) if c.is_ascii_alphabetic() => {
-                let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
-                if name.len() <= 32 && rest[name.len()..].starts_with(';') {
-                    let consumed = 1 + name.len() + 1;
-                    match entity_replacement(&name) {
-                        Some(ch) => out.push(ch),
-                        None => {
-                            if matches!(name.as_str(), "amp" | "lt" | "gt" | "quot" | "apos") {
-                                out.push_str(&text[i..i + consumed]);
-                            } else {
-                                out.push_str("&amp;");
-                                out.push_str(&name);
-                                out.push(';');
-                            }
-                        }
-                    }
-                    i += consumed;
-                } else {
-                    replaced = Some("&amp;".to_string());
-                }
-            }
-            _ => replaced = Some("&amp;".to_string()),
-        }
-        if let Some(esc) = replaced {
-            out.push_str(&esc);
-            i += 1;
-        }
-    }
-    out
-}
-
-fn mime_for_path(path: &Path) -> &'static str {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-    match ext.as_str() {
-        // Served as XML on purpose: chapters are XML-parsed everywhere, and
-        // fix_entities() below rewrites bare '&' / named entities on the way
-        // out so the strict parser never sees an undefined entity.
-        "xhtml" | "html" | "htm" => "application/xhtml+xml",
-        "xml" => "application/xml",
-        "opf" => "application/oebps-package+xml",
-        "ncx" => "application/x-dtbncx+xml",
-        "css" => "text/css; charset=utf-8",
-        "js" => "application/javascript; charset=utf-8",
-        "json" => "application/json",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "svg" => "image/svg+xml",
-        "woff" => "font/woff",
-        "woff2" => "font/woff2",
-        "ttf" => "font/ttf",
-        "otf" => "font/otf",
-        _ => "application/octet-stream",
-    }
-}
-
-pub fn is_xml_mime(mime: &str) -> bool {
-    mime == "application/xhtml+xml"
-        || mime == "application/xml"
-        || mime == "application/oebps-package+xml"
-        || mime == "application/x-dtbncx+xml"
-        || mime.ends_with("+xml")
-}
-
-/// Body bytes for a folio-cache response: XML resources are repaired for
-/// strict parsing when they are valid UTF-8, and passed through untouched
-/// otherwise (binary-safe; never lossy).
-pub fn xml_response_body(mime: &str, bytes: Vec<u8>) -> Vec<u8> {
-    if is_xml_mime(mime) {
-        match std::str::from_utf8(&bytes) {
-            Ok(text) => strip_meta_refresh(&fix_entities(text)),
-            Err(_) => bytes,
-        }
-    } else {
-        bytes
-    }
-}
-
-/* Strip <meta http-equiv=refresh> from served XHTML/HTML: the rendition
-   iframe performs self-navigation on it (sandbox/CSP do not govern
-   navigation), replacing the reader with an attacker page. The MOBI path
-   (clean_chapter_body) already strips these; this covers the EPUB path. */
-fn decode_tag_entities(tag: &str) -> String {
-    let mut out = String::with_capacity(tag.len());
-    let bytes = tag.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'&' {
-            if let Some(semi) = tag[i + 1..].find(';') {
-                let ent = &tag[i + 1..i + 1 + semi];
-                if let Some(hex) = ent.strip_prefix("#x").or_else(|| ent.strip_prefix("#X")) {
-                    if let Ok(cp) = u32::from_str_radix(hex, 16) {
-                        if let Some(ch) = char::from_u32(cp) {
-                            out.push(ch);
-                            i += semi + 2;
-                            continue;
-                        }
-                    }
-                } else if let Some(dec) = ent.strip_prefix('#') {
-                    if let Ok(cp) = dec.parse::<u32>() {
-                        if let Some(ch) = char::from_u32(cp) {
-                            out.push(ch);
-                            i += semi + 2;
-                            continue;
-                        }
-                    }
-                }
-            }
-        }
-        let ch_len = tag[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
-        out.push_str(&tag[i..i + ch_len]);
-        i += ch_len;
-    }
-    out
-}
-
-pub fn strip_meta_refresh(text: &str) -> Vec<u8> {
-    if !text.to_ascii_lowercase().contains("<meta") {
-        return text.as_bytes().to_vec();
-    }
-    let mut out = String::with_capacity(text.len());
-    let lower = text.to_ascii_lowercase();
-    let bytes_in = text.as_bytes();
-    let mut i = 0usize;
-    while i < text.len() {
-        if lower[i..].starts_with("<meta") {
-            let after = i + 5;
-            let bounded = after >= text.len() || {
-                match text[after..].chars().next() {
-                    Some(c) => c.is_ascii_whitespace() || c == '/' || c == '>',
-                    None => true,
-                }
-            };
-            if bounded {
-                // Quote-aware tag end (mirrors mobi.rs find_tag_end).
-                let mut in_quote: Option<u8> = None;
-                let mut end_rel: Option<usize> = None;
-                for (idx, b) in bytes_in[i..].iter().enumerate() {
-                    match (*b, in_quote) {
-                        (b'"', None) => in_quote = Some(b'"'),
-                        (b'"', Some(b'"')) => in_quote = None,
-                        (b'\'', None) => in_quote = Some(b'\''),
-                        (b'\'', Some(b'\'')) => in_quote = None,
-                        (b'>', None) => { end_rel = Some(idx); break; }
-                        _ => {}
-                    }
-                }
-                if let Some(gt) = end_rel {
-                    let tag = decode_tag_entities(&lower[i..i + gt]).to_ascii_lowercase();
-                    // http-equiv=refresh (either attribute order, any quoting)
-                    let is_refresh = tag.contains("http-equiv")
-                        && tag.contains("refresh");
-                    let tag_src = &text[i..i + gt + 1];
-                    if is_refresh {
-                        i += gt + 1; // drop the tag entirely
-                        continue;
-                    }
-                    out.push_str(tag_src);
-                    i += gt + 1;
-                    continue;
-                }
-                // Unterminated meta: keep as-is and stop scanning this tag.
-                out.push_str(&text[i..]);
-                break;
-            }
-        }
-        let ch_len = text[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
-        out.push_str(&text[i..i + ch_len]);
-        i += ch_len;
-    }
-    out.into_bytes()
-}
-
 pub fn merge_gpu_flags(existing: &str) -> String {
     let gpu_flags = "--enable-gpu-rasterization --enable-zero-copy --ignore-gpu-blocklist";
     let trimmed = existing.trim();
@@ -1878,90 +1185,6 @@ pub fn merge_gpu_flags(existing: &str) -> String {
         }
     }
     result
-}
-
-/// CORS echo policy for folio-cache responses: trust exactly the app's own
-/// origins (and, in debug builds, the dev-server ports) and echo them back;
-/// anything else gets the non-matching fallback, which fails the CORS check.
-///
-/// REGRESSION GUARD (2026-11-12): on Windows WebView2 the app origin is
-/// `http://tauri.localhost` — omitting it from the trusted list made every
-/// CORS-mode fetch/XHR from the reader (epub.js loading container.xml, OPF,
-/// chapters) fail `net::ERR_FAILED`, and path-based opens hung forever on
-/// "Loading contents…" with zero pages. Images kept loading (no CORS), which
-/// masked the breakage. Every new origin form the app can run under MUST be
-/// added here AND asserted in test_u38.
-fn allowed_cors_origin(req_origin: &str, is_dev_origin: bool) -> String {
-    let trusted = matches!(
-        req_origin,
-        "tauri://localhost"
-            | "http://tauri.localhost"
-            | "https://tauri.localhost"
-            | "http://localhost"
-            | "http://folio-cache.localhost"
-    ) || is_dev_origin;
-    if trusted {
-        req_origin.to_string()
-    } else {
-        "tauri://localhost".to_string()
-    }
-}
-
-/// Content-Security-Policy for chapter documents served from the folio-cache
-/// scheme. The chapter `<iframe>` runs on its own origin, so the top-window
-/// CSP does not apply inside it; this policy is the only thing that bounds
-/// what a chapter document can load or submit to. Extracted verbatim from
-/// the protocol handler for testability (same precedent as
-/// `allowed_cors_origin`) — pinned by test_u40_chapter_csp_hardening.
-fn chapter_response_csp() -> &'static str {
-    "default-src 'none'; img-src folio-cache: http://folio-cache.localhost data: blob:; style-src 'unsafe-inline' folio-cache: http://folio-cache.localhost data:; font-src folio-cache: http://folio-cache.localhost data:; media-src folio-cache: http://folio-cache.localhost data: blob:; script-src 'none'; frame-ancestors 'self' tauri://localhost http://tauri.localhost https://tauri.localhost; base-uri 'none'; form-action 'none';"
-}
-
-/// Vendored reading fonts (folio-dyn's `@font-face` src) requested through the
-/// folio-cache scheme: chapter documents resolve `vendor/fonts/…` against the
-/// BOOK base (e.g. `<hash>/OEBPS/vendor/fonts/…`), which no book contains —
-/// the face then never loads locally and book text falls back to a system
-/// serif that swaps in late (visible font/alignment shift per page visit).
-/// Serve the embedded app asset instead: same origin (folio-cache), so no
-/// CORS applies and the chapter CSP's font-src already allows it. Matched by
-/// basename against the embedded asset table — never joined to a filesystem
-/// path — so a crafted rel cannot escape the book cache.
-fn embedded_font_bytes(rel: &str, app: &tauri::AppHandle) -> Option<Vec<u8>> {
-    let name = embedded_font_asset_name(rel)?;
-    let asset = app.asset_resolver().get(name)?;
-    Some(asset.bytes.to_vec())
-}
-
-/// Pure lookup half of `embedded_font_bytes`: the vendored-font asset name a
-/// book-relative path refers to, or None for anything that is not one.
-fn embedded_font_asset_name(rel: &str) -> Option<String> {
-    let lower = rel.replace('\\', "/").to_lowercase();
-    let idx = lower.rfind("vendor/fonts/")?;
-    let name = &lower[idx..];
-    if !(name.ends_with(".woff2") || name.ends_with(".woff")) {
-        return None;
-    }
-    Some(name.to_string())
-}
-
-/// Extracts the book cache hash and inner relative path from a custom-protocol
-/// request URI, supporting both `folio-cache://{hash}/{rel}` (direct custom
-/// scheme) and `http://folio-cache.localhost/{hash}/{rel}` (Windows WebView2
-/// fetchable custom scheme host syntax).
-pub fn parse_cache_uri_hash_and_rel(host: &str, path_str: &str) -> (String, String) {    if !host.is_empty()
-        && host != "localhost"
-        && !host.ends_with(".localhost")
-        && host != "folio-cache"
-        && is_valid_cache_hash(host)
-    {
-        (host.to_string(), path_str.trim_start_matches('/').to_string())
-    } else {
-        let trimmed = path_str.trim_start_matches('/');
-        match trimmed.split_once('/') {
-            Some((h, r)) => (h.to_string(), r.to_string()),
-            None => (trimmed.to_string(), String::new()),
-        }
-    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -2143,9 +1366,9 @@ pub fn run() {
             read_file_bytes,
             book_open,
             pick_file,
-            tts_run_inference,
-            tts_get_backend_info,
-            tts_configure_backend,
+            tts::tts_run_inference,
+            tts::tts_get_backend_info,
+            tts::tts_configure_backend,
             power_keep_awake,
             power_state,
             a11y_text_scale,
@@ -2863,9 +2086,9 @@ mod tests {
         mobi_hdr[12..16].copy_from_slice(&65001u32.to_be_bytes()); // UTF-8
         mobi_hdr[16..20].copy_from_slice(&9999u32.to_be_bytes());
         mobi_hdr[20..24].copy_from_slice(&6u32.to_be_bytes());
-        mobi_hdr[64..68].copy_from_slice(&2u32.to_be_bytes()); // first image index = 2
-        mobi_hdr[80..84].copy_from_slice(&0x40u32.to_be_bytes()); // EXTH flag
-        mobi_hdr[112..116].copy_from_slice(&3u32.to_be_bytes()); // first non book index
+        mobi_hdr[64..68].copy_from_slice(&3u32.to_be_bytes()); // first non-book index (Rec0 0x50)
+        mobi_hdr[92..96].copy_from_slice(&2u32.to_be_bytes()); // first image index = 2 (Rec0 0x6C)
+        mobi_hdr[112..116].copy_from_slice(&0x40u32.to_be_bytes()); // EXTH flag (Rec0 0x80)
         rec0.extend_from_slice(&mobi_hdr);
 
         // EXTH header
@@ -3608,6 +2831,7 @@ mod tests {
 
     #[test]
     fn test_u49_entity_replacement_arrows() {
+        use crate::xml_entities::html_named_entity_char as entity_replacement;
         assert_eq!(entity_replacement("darr"), Some('\u{2193}'));
         assert_eq!(entity_replacement("uarr"), Some('\u{2191}'));
     }
@@ -3653,5 +2877,57 @@ mod tests {
         let picked = first_epub_arg_in(args, Some(&tmp));
         assert_eq!(picked, Some(real_epub.to_string_lossy().to_string()));
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_u54_extract_book_cleans_up_on_failure() {
+        let tmp = std::env::temp_dir().join(format!("folio_u54_cleanup_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let bad_epub = tmp.join("bad.epub");
+        fs::write(&bad_epub, b"not a valid zip archive").unwrap();
+        let file = fs::File::open(&bad_epub).unwrap();
+        let meta = file.metadata().unwrap();
+        let target_dir = tmp.join("cache_entry");
+
+        let res = extract_book_into_cache(
+            file,
+            &bad_epub,
+            &target_dir,
+            &bad_epub.to_string_lossy(),
+            &meta,
+            1000,
+            false,
+        );
+        assert!(res.is_err());
+        assert!(
+            !target_dir.exists(),
+            "failed extraction must clean up target_dir instead of leaving orphaned files"
+        );
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_u55_book_open_locks_per_hash() {
+        let a1 = acquire_book_open_lock("hash_a");
+        let a2 = acquire_book_open_lock("hash_a");
+        let b1 = acquire_book_open_lock("hash_b");
+        assert!(Arc::ptr_eq(&a1, &a2), "same hash must share one lock");
+        assert!(!Arc::ptr_eq(&a1, &b1), "different hashes must not contend");
+    }
+
+    #[test]
+    fn test_u56_fix_entities_rejects_xml_control_and_nonchar_refs() {
+        let out = fix_entities("<p>&#1;&#11;&#xFFFF;&#xFFFE;&#9;&#10;&#65;</p>");
+        assert!(!out.contains("&#1;") && !out.contains("&#11;"), "control refs leaked: {out}");
+        assert!(!out.contains("&#xFFFF;") && !out.contains("&#xFFFE;"), "nonchar refs leaked: {out}");
+        assert!(out.contains("&#9;&#10;&#65;"), "valid XML refs dropped: {out}");
+        assert!(out.contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn test_u57_mime_for_path_bmp() {
+        assert_eq!(mime_for_path(Path::new("images/img_0001.bmp")), "image/bmp");
     }
 }

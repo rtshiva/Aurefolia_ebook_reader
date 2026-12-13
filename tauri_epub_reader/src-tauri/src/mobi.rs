@@ -4,6 +4,7 @@
 //! files into standard OEBPS / XHTML packages stored in the Aurefolia cache directory,
 //! allowing `epub.js` to render them seamlessly with zero frontend overhead.
 
+use crate::xml_entities::{html_named_entity_char, is_valid_xml_codepoint};
 use crate::{BookManifest, ManifestFile};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -165,52 +166,63 @@ impl MobiHeader {
         let unique_id = u32::from_be_bytes([mobi[16], mobi[17], mobi[18], mobi[19]]);
         let file_version = u32::from_be_bytes([mobi[20], mobi[21], mobi[22], mobi[23]]);
 
-        let first_image_index = if mobi.len() >= 68 {
+        // MOBI header offsets relative to `&data[16..]` (Record 0 minus 16-byte PalmDOC header):
+        //   0x40 (64)  = First Non-book index (Rec0 0x50)
+        //   0x44 (68)  = Full Name Offset (Rec0 0x54)
+        //   0x48 (72)  = Full Name Length (Rec0 0x58)
+        //   0x5C (92)  = First Image index (Rec0 0x6C)
+        //   0x70 (112) = EXTH flags (Rec0 0x80)
+        //   0xE2 (226) = Extra Record Data Flags low 16 bits (Rec0 0xF2)
+        let first_non_book_index = if mobi.len() >= 68 && header_len >= 68 {
             u32::from_be_bytes([mobi[64], mobi[65], mobi[66], mobi[67]]) as usize
         } else {
             0
         };
 
-        let exth_flags = if mobi.len() >= 84 {
-            u32::from_be_bytes([mobi[80], mobi[81], mobi[82], mobi[83]])
+        let title_offset = if mobi.len() >= 72 && header_len >= 72 {
+            u32::from_be_bytes([mobi[68], mobi[69], mobi[70], mobi[71]]) as usize
         } else {
             0
         };
 
-        let title_offset = if mobi.len() >= 88 {
-            u32::from_be_bytes([mobi[84], mobi[85], mobi[86], mobi[87]]) as usize
+        let title_len = if mobi.len() >= 76 && header_len >= 76 {
+            u32::from_be_bytes([mobi[72], mobi[73], mobi[74], mobi[75]]) as usize
         } else {
             0
         };
 
-        let title_len = if mobi.len() >= 92 {
-            u32::from_be_bytes([mobi[88], mobi[89], mobi[90], mobi[91]]) as usize
+        let first_image_index = if mobi.len() >= 96 && header_len >= 96 {
+            u32::from_be_bytes([mobi[92], mobi[93], mobi[94], mobi[95]]) as usize
         } else {
             0
         };
 
-        let first_non_book_index = if mobi.len() >= 116 {
-            u32::from_be_bytes([mobi[112], mobi[113], mobi[114], mobi[115]]) as usize
+        let exth_flags = if mobi.len() >= 116 && header_len >= 116 {
+            u32::from_be_bytes([mobi[112], mobi[113], mobi[114], mobi[115]])
         } else {
             0
         };
 
-        let extra_flags = if mobi.len() >= 244 && header_len >= 244 {
-            u16::from_be_bytes([mobi[242], mobi[243]])
+        let extra_flags = if mobi.len() >= 228 && header_len >= 228 {
+            u16::from_be_bytes([mobi[226], mobi[227]])
         } else {
             0
         };
 
-        let kf8_boundary_offset = if mobi.len() >= 196 && header_len >= 196 {
-            let val = u32::from_be_bytes([mobi[192], mobi[193], mobi[194], mobi[195]]);
-            if val != 0xFFFF_FFFF {
-                Some(val as usize)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        // KF8 boundary offset lives in EXTH record type 121 (when EXTH is present).
+        let mut kf8_boundary_offset = None;
+        if (exth_flags & 0x40) != 0 {
+            for_each_exth_record(data, header_len, |r_type, r_data| {
+                if r_type == 121 && r_data.len() >= 4 {
+                    let val = u32::from_be_bytes([r_data[0], r_data[1], r_data[2], r_data[3]]);
+                    if val != 0xFFFF_FFFF {
+                        kf8_boundary_offset = Some(val as usize);
+                    }
+                    return false;
+                }
+                true
+            });
+        }
 
         Ok(Some(MobiHeader {
             header_len,
@@ -261,6 +273,53 @@ fn decode_exth_str(r_data: &[u8], encoding: u32) -> String {
     }
 }
 
+/// Iterates valid EXTH records in Record 0, invoking `f(record_type, payload)`.
+/// Stops early if `f` returns `false`.
+fn for_each_exth_record(rec0: &[u8], header_len: usize, mut f: impl FnMut(u32, &[u8]) -> bool) {
+    let exth_start = 16usize.saturating_add(header_len);
+    if exth_start.saturating_add(12) > rec0.len() || &rec0[exth_start..exth_start + 4] != b"EXTH" {
+        return;
+    }
+    let exth_len = u32::from_be_bytes([
+        rec0[exth_start + 4],
+        rec0[exth_start + 5],
+        rec0[exth_start + 6],
+        rec0[exth_start + 7],
+    ]) as usize;
+    let record_count = u32::from_be_bytes([
+        rec0[exth_start + 8],
+        rec0[exth_start + 9],
+        rec0[exth_start + 10],
+        rec0[exth_start + 11],
+    ]) as usize;
+    let mut curr = exth_start.saturating_add(12);
+    let exth_end = exth_start.saturating_add(exth_len).min(rec0.len());
+    for _ in 0..record_count {
+        if curr.saturating_add(8) > exth_end {
+            break;
+        }
+        let r_type = u32::from_be_bytes([
+            rec0[curr],
+            rec0[curr + 1],
+            rec0[curr + 2],
+            rec0[curr + 3],
+        ]);
+        let r_len = u32::from_be_bytes([
+            rec0[curr + 4],
+            rec0[curr + 5],
+            rec0[curr + 6],
+            rec0[curr + 7],
+        ]) as usize;
+        if r_len < 8 || curr.saturating_add(r_len) > exth_end {
+            break;
+        }
+        if !f(r_type, &rec0[curr + 8..curr + r_len]) {
+            break;
+        }
+        curr = curr.saturating_add(r_len);
+    }
+}
+
 pub fn parse_exth_and_metadata(
     rec0: &[u8],
     mobi_hdr: &MobiHeader,
@@ -298,101 +357,48 @@ pub fn parse_exth_and_metadata(
 
     // EXTH header begins immediately after the MOBI header
     if (mobi_hdr.exth_flags & 0x40) != 0 {
-        let exth_start = 16usize.saturating_add(mobi_hdr.header_len);
-        if exth_start.saturating_add(12) <= rec0.len() && &rec0[exth_start..exth_start + 4] == b"EXTH" {
-            let exth_len = u32::from_be_bytes([
-                rec0[exth_start + 4],
-                rec0[exth_start + 5],
-                rec0[exth_start + 6],
-                rec0[exth_start + 7],
-            ]) as usize;
-            let record_count = u32::from_be_bytes([
-                rec0[exth_start + 8],
-                rec0[exth_start + 9],
-                rec0[exth_start + 10],
-                rec0[exth_start + 11],
-            ]) as usize;
-
-            let mut curr = exth_start.saturating_add(12);
-            let exth_end = exth_start.saturating_add(exth_len).min(rec0.len());
-            let mut authors: Vec<String> = Vec::new();
-
-            for _ in 0..record_count {
-                if curr.saturating_add(8) > exth_end {
-                    break;
+        let mut authors: Vec<String> = Vec::new();
+        for_each_exth_record(rec0, mobi_hdr.header_len, |r_type, r_data| {
+            match r_type {
+                100 => {
+                    let a = sanitize_meta_string(&decode_exth_str(r_data, mobi_hdr.encoding));
+                    if !a.is_empty() && !authors.contains(&a) {
+                        authors.push(a);
+                    }
                 }
-                let r_type = u32::from_be_bytes([
-                    rec0[curr],
-                    rec0[curr + 1],
-                    rec0[curr + 2],
-                    rec0[curr + 3],
-                ]);
-                let r_len = u32::from_be_bytes([
-                    rec0[curr + 4],
-                    rec0[curr + 5],
-                    rec0[curr + 6],
-                    rec0[curr + 7],
-                ]) as usize;
-
-                if r_len < 8 || curr.saturating_add(r_len) > exth_end {
-                    break;
+                101 => {
+                    meta.publisher = Some(sanitize_meta_string(&decode_exth_str(r_data, mobi_hdr.encoding)));
                 }
-
-                let r_data = &rec0[curr + 8..curr + r_len];
-                match r_type {
-                    100 => {
-                        // Author
-                        let a = sanitize_meta_string(&decode_exth_str(r_data, mobi_hdr.encoding));
-                        if !a.is_empty() && !authors.contains(&a) {
-                            authors.push(a);
-                        }
-                    }
-                    101 => {
-                        // Publisher
-                        meta.publisher = Some(sanitize_meta_string(&decode_exth_str(r_data, mobi_hdr.encoding)));
-                    }
-                    103 => {
-                        // Description
-                        meta.description = Some(sanitize_meta_string(&decode_exth_str(r_data, mobi_hdr.encoding)));
-                    }
-                    104 => {
-                        // ISBN
-                        meta.isbn = Some(sanitize_meta_string(&decode_exth_str(r_data, mobi_hdr.encoding)));
-                    }
-                    201 => {
-                        // Cover offset
-                        if r_data.len() >= 4 {
-                            let off = u32::from_be_bytes([
-                                r_data[0],
-                                r_data[1],
-                                r_data[2],
-                                r_data[3],
-                            ]) as usize;
-                            meta.cover_offset = Some(off);
-                        }
-                    }
-                    503 => {
-                        // Updated title
-                        let t = sanitize_meta_string(&decode_exth_str(r_data, mobi_hdr.encoding));
-                        if !t.is_empty() {
-                            meta.title = t;
-                        }
-                    }
-                    524 => {
-                        // Language
-                        let l = sanitize_meta_string(&decode_exth_str(r_data, mobi_hdr.encoding));
-                        if !l.is_empty() {
-                            meta.language = l;
-                        }
-                    }
-                    _ => {}
+                103 => {
+                    meta.description = Some(sanitize_meta_string(&decode_exth_str(r_data, mobi_hdr.encoding)));
                 }
-
-                curr += r_len;
+                104 => {
+                    meta.isbn = Some(sanitize_meta_string(&decode_exth_str(r_data, mobi_hdr.encoding)));
+                }
+                201 => {
+                    if r_data.len() >= 4 {
+                        let off = u32::from_be_bytes([r_data[0], r_data[1], r_data[2], r_data[3]]) as usize;
+                        meta.cover_offset = Some(off);
+                    }
+                }
+                503 => {
+                    let t = sanitize_meta_string(&decode_exth_str(r_data, mobi_hdr.encoding));
+                    if !t.is_empty() {
+                        meta.title = t;
+                    }
+                }
+                524 => {
+                    let l = sanitize_meta_string(&decode_exth_str(r_data, mobi_hdr.encoding));
+                    if !l.is_empty() {
+                        meta.language = l;
+                    }
+                }
+                _ => {}
             }
-            if !authors.is_empty() {
-                meta.author = authors.join(", ");
-            }
+            true
+        });
+        if !authors.is_empty() {
+            meta.author = authors.join(", ");
         }
     }
 
@@ -760,15 +766,12 @@ pub fn unpack_mobi(
         }
     }
 
-    // Rewrite image references in the HTML
-    let rewritten_html = rewrite_images_and_links(
+    // Split HTML into chapters (preserving exact filepos byte offsets before
+    // rewriting tags) and convert to valid XHTML.
+    let chapters = split_into_chapters_with_images(
         &html_text,
-        &image_map_1based,
-        &image_map_0based,
+        Some((&image_map_1based, &image_map_0based)),
     );
-
-    // Split HTML into chapters and convert to valid XHTML
-    let chapters = split_into_chapters(&rewritten_html);
 
     // Prepare target directory
     let meta_inf = target_dir.join("META-INF");
@@ -1152,6 +1155,14 @@ fn rewrite_img_tag(
         }
     }
 
+    let is_svg_image = tag
+        .get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case("<image"))
+        && tag
+            .as_bytes()
+            .get(6)
+            .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/' || *b == b'>');
+
     if let Some(new_src) = target_img_path {
         let mut clean = String::with_capacity(tag.len() + 32);
         // Remove old recindex attribute if present
@@ -1218,15 +1229,19 @@ fn rewrite_img_tag(
         } else {
             let insert_pos = clean.rfind('>').unwrap_or(clean.len());
             let trimmed = clean[..insert_pos].trim_end_matches('/');
-            format!("{} src=\"{}\"/>", trimmed.trim_end(), new_src)
+            if is_svg_image && !tag.ends_with("/>") {
+                format!("{} src=\"{}\">", trimmed.trim_end(), new_src)
+            } else {
+                format!("{} src=\"{}\"/>", trimmed.trim_end(), new_src)
+            }
         };
 
-        if !final_tag.ends_with("/>") && final_tag.ends_with('>') {
+        if !is_svg_image && !final_tag.ends_with("/>") && final_tag.ends_with('>') {
             format!("{}/>", final_tag[..final_tag.len() - 1].trim_end())
         } else {
             final_tag
         }
-    } else if !tag.ends_with("/>") && tag.ends_with('>') {
+    } else if !is_svg_image && !tag.ends_with("/>") && tag.ends_with('>') {
         format!("{}/>", tag[..tag.len() - 1].trim_end())
     } else {
         tag.to_string()
@@ -1260,6 +1275,9 @@ fn rewrite_a_tag(tag: &str) -> String {
             let end_pos = pos + 8 + end_offset;
             if find_attr(&lower, "href=").is_some() {
                 return format!("{}{}", tag[..pos].trim_end(), &tag[end_pos..]);
+            }
+            if let Ok(num) = digits.parse::<usize>() {
+                return format!("{}href=\"#filepos_{}\"{}", &tag[..pos], num, &tag[end_pos..]);
             }
             return format!("{}href=\"#filepos_{}\"{}", &tag[..pos], digits, &tag[end_pos..]);
         }
@@ -1337,7 +1355,7 @@ fn prefix_cross_chapter_links(html: &str, filepos_to_chapter: &HashMap<usize, St
                     out.push_str("href=\"");
                     out.push_str(ch_file);
                     out.push_str("#filepos_");
-                    out.push_str(&digits);
+                    out.push_str(&num.to_string());
                     i = val_start + digits.len();
                     continue;
                 }
@@ -1356,7 +1374,7 @@ fn prefix_cross_chapter_links(html: &str, filepos_to_chapter: &HashMap<usize, St
                     out.push_str("href=\"");
                     out.push_str(ch_file);
                     out.push_str("#filepos_");
-                    out.push_str(&digits);
+                    out.push_str(&num.to_string());
                     out.push('"');
                     let quote = rest.chars().next();
                     let end_offset = match quote {
@@ -1396,21 +1414,47 @@ fn prefix_cross_chapter_links(html: &str, filepos_to_chapter: &HashMap<usize, St
 
 /// Splits raw HTML into chapters and cleans up tags.
 pub fn split_into_chapters(html: &str) -> Vec<ChapterChunk> {
+    split_into_chapters_with_images(html, None)
+}
+
+type ImageMaps<'a> = (&'a HashMap<usize, String>, &'a HashMap<usize, String>);
+
+fn split_into_chapters_with_images(
+    html: &str,
+    img_maps: Option<ImageMaps<'_>>,
+) -> Vec<ChapterChunk> {
     let mut parts: Vec<&str> = Vec::new();
     let mut last_end = 0usize;
 
     // Scan for pagebreak markers
     let mut i = 0usize;
     while i < html.len() {
+        let is_div_pb = ci_starts_at(html, i, "<div style=\"page-break-before:always\"");
         if ci_starts_at(html, i, "<mbp:pagebreak")
             || ci_starts_at(html, i, "<pagebreak")
-            || ci_starts_at(html, i, "<div style=\"page-break-before:always\"")
+            || is_div_pb
         {
             if let Some(close) = find_tag_end_bounded(&html[i..], 65536) {
                 let tag_end = i + close + 1;
                 let chunk = html[last_end..i].trim();
                 if !chunk.is_empty() {
                     parts.push(chunk);
+                }
+                if is_div_pb && !html[i..tag_end].ends_with("/>") {
+                    // Only skip an immediately-empty </div>; if the <div> wraps
+                    // content in the next chapter, keep the opening <div> so
+                    // its closing </div> remains balanced.
+                    let after_ws = html[tag_end..].trim_start();
+                    if ci_starts_at(after_ws, 0, "</div>") {
+                        let ws_len = html[tag_end..].len() - after_ws.len();
+                        let end_after_close = tag_end + ws_len + 6;
+                        last_end = end_after_close;
+                        i = end_after_close;
+                        continue;
+                    }
+                    last_end = i;
+                    i = tag_end;
+                    continue;
                 }
                 last_end = tag_end;
                 i = tag_end;
@@ -1494,21 +1538,33 @@ pub fn split_into_chapters(html: &str) -> Vec<ChapterChunk> {
         for target in tgts {
             let rel_pos = target.saturating_sub(part_start).min(body_str.len());
             let safe_pos = next_boundary(&body_str, rel_pos);
-            let insert_idx = if let Some(last_lt) = body_str[..safe_pos].rfind('<') {
-                if last_lt < safe_pos && !body_str[last_lt..safe_pos].contains('>') {
-                    body_str[safe_pos..].find('>').map(|gt| safe_pos + gt + 1).unwrap_or(safe_pos)
+            // Quote-aware check: determine if safe_pos is inside an open <...> tag
+            // (a '>' inside a quoted attribute must not fool us into injecting mid-tag).
+            let mut insert_idx = safe_pos;
+            if let Some(last_lt) = body_str[..safe_pos].rfind('<') {
+                if let Some(rel_end) = find_tag_end_bounded(&body_str[last_lt..], 65536) {
+                    let abs_end = last_lt + rel_end + 1;
+                    if abs_end > safe_pos {
+                        insert_idx = abs_end;
+                    }
                 } else {
-                    safe_pos
+                    insert_idx = body_str[safe_pos..]
+                        .find('>')
+                        .map(|gt| safe_pos + gt + 1)
+                        .unwrap_or(safe_pos);
                 }
-            } else {
-                safe_pos
-            };
+            }
             let anchor = format!("<span id=\"filepos_{}\"></span>", target);
             body_str.insert_str(insert_idx, &anchor);
         }
 
         let title = extract_chapter_title(&body_str, idx + 1);
-        let cleaned_body = clean_chapter_body(&body_str);
+        let rewritten_body = if let Some((m1, m0)) = img_maps {
+            rewrite_images_and_links(&body_str, m1, m0)
+        } else {
+            body_str
+        };
+        let cleaned_body = clean_chapter_body(&rewritten_body);
         let final_body = prefix_cross_chapter_links(&cleaned_body, &filepos_to_chapter);
         result.push(ChapterChunk {
             title,
@@ -1545,9 +1601,12 @@ fn extract_chapter_title(text: &str, num: usize) -> String {
                             plain.push(c);
                         }
                     }
-                    let trimmed = plain.trim();
-                    if !trimmed.is_empty() && trimmed.len() <= 100 {
-                        return trimmed.to_string();
+                    // Decode HTML entities and strip XML-invalid control chars before
+                    // escape_xml() encodes the title into XHTML/NCX.
+                    let decoded = decode_entities_for_title(&plain);
+                    let cleaned = sanitize_meta_string(&decoded);
+                    if !cleaned.is_empty() && cleaned.len() <= 100 {
+                        return cleaned;
                     }
                 }
             }
@@ -1556,46 +1615,102 @@ fn extract_chapter_title(text: &str, num: usize) -> String {
     format!("Chapter {}", num)
 }
 
-/// Sanitizes an HTML element tag by stripping inline event handlers (on*) and dangerous URI schemes.
-fn sanitize_html_tag(tag: &str) -> String {
-    let lower = tag.to_ascii_lowercase();
-    {
-        let needs_sanitize = lower.contains("javascript:")
-            || lower.contains("vbscript:")
-            || lower.contains("data:text/html");
-        let has_event_handler = lower.contains("on")
-            && {
-                // Check if "on" appears as an attribute name (preceded by whitespace, /, or tag-start)
-                let bytes = lower.as_bytes();
-                let mut found = false;
-                for i in 0..bytes.len().saturating_sub(2) {
-                    if bytes[i + 1] == b'o' && bytes[i + 2] == b'n' {
-                        let sep = bytes[i];
-                        if sep == b' ' || sep == b'\t' || sep == b'\n' || sep == b'\r'
-                            || sep == b'\x0c' || sep == b'/' || sep == b'<'
-                        {
-                            found = true;
-                            break;
+fn decode_entities_for_title(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'&' {
+            if let Some(semi) = s[i + 1..].find(';') {
+                if semi > 0 && semi <= 16 {
+                    let ent = &s[i + 1..i + 1 + semi];
+                    let decoded = match ent {
+                        "amp" => Some('&'),
+                        "lt" => Some('<'),
+                        "gt" => Some('>'),
+                        "quot" => Some('"'),
+                        "apos" => Some('\''),
+                        _ if ent.starts_with("#x") || ent.starts_with("#X") => {
+                            u32::from_str_radix(&ent[2..], 16)
+                                .ok()
+                                .filter(|&cp| is_valid_xml_codepoint(cp))
+                                .and_then(char::from_u32)
                         }
+                        _ if ent.starts_with('#') => ent[1..]
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|&cp| is_valid_xml_codepoint(cp))
+                            .and_then(char::from_u32),
+                        _ => html_named_entity_char(ent),
+                    };
+                    if let Some(ch) = decoded {
+                        out.push(ch);
+                        i += semi + 2;
+                        continue;
                     }
                 }
-                found
-            };
-        if !needs_sanitize && !has_event_handler {
-            return tag.to_string();
+            }
         }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn is_dangerous_attr_uri(raw_val: &str) -> bool {
+    let decoded = decode_entities_for_title(raw_val);
+    let compact: String = decoded
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace() && !c.is_control())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    compact.contains("javascript:")
+        || compact.contains("vbscript:")
+        || compact.contains("data:text/html")
+}
+
+fn format_xml_attr_val(raw_val: &str) -> String {
+    let mut sanitized = String::with_capacity(raw_val.len());
+    sanitize_text_chunk(raw_val, &mut sanitized);
+    let mut out = String::with_capacity(sanitized.len() + 2);
+    out.push('"');
+    for ch in sanitized.chars() {
+        match ch {
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Sanitizes an HTML element tag by stripping inline event handlers (on*) and dangerous URI schemes,
+/// and normalizing attributes (quoting unquoted values, escaping `&`, dropping XML-invalid chars)
+/// for XHTML compliance.
+fn sanitize_html_tag(tag: &str) -> String {
+    if tag.len() < 3 || tag.starts_with("</") || tag.starts_with("<!") || tag.starts_with("<?") {
+        return tag.to_string();
     }
     let is_self_closing = tag.ends_with("/>");
     let inner = if is_self_closing {
         &tag[1..tag.len() - 2]
-    } else {
+    } else if tag.ends_with('>') {
         &tag[1..tag.len() - 1]
+    } else {
+        return tag.to_string();
     };
     let tag_name_end = inner
         .find(|c: char| c.is_whitespace() || c == '/' || c == '>')
         .unwrap_or(inner.len());
     let tag_name = &inner[..tag_name_end];
     if tag_name.is_empty() {
+        return tag.to_string();
+    }
+    // Fast path for tags with no attributes (e.g. <p>, <div>, <br/>).
+    let rest_init = inner[tag_name.len()..].trim();
+    if rest_init.is_empty() {
         return tag.to_string();
     }
 
@@ -1610,72 +1725,56 @@ fn sanitize_html_tag(tag: &str) -> String {
             .find(|c: char| c.is_whitespace() || c == '=' || c == '/' || c == '>')
             .unwrap_or(trimmed.len());
         if name_end == 0 {
-            // Skip non-attribute delimiter (e.g. '/' in self-closing tags)
             let next_idx = trimmed.char_indices().nth(1).map(|(i, _)| i).unwrap_or(trimmed.len());
             rest = &trimmed[next_idx..];
             continue;
         }
         let attr_name = &trimmed[..name_end];
         let after_name = trimmed[name_end..].trim_start();
+        let attr_lower = attr_name.to_ascii_lowercase();
+        let valid_name = attr_name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == ':')
+            && attr_name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ':' || c == '.');
+
         if let Some(stripped) = after_name.strip_prefix('=') {
             let after_eq = stripped.trim_start();
-            if let Some(stripped_quote) = after_eq.strip_prefix('"') {
-                let val_end = stripped_quote.find('"').map(|idx| idx + 2).unwrap_or(after_eq.len());
-                let attr_val = &after_eq[..val_end];
-                rest = &after_eq[val_end..];
-                let attr_lower = attr_name.to_lowercase();
-                let val_lower = attr_val.to_lowercase();
-                if !attr_lower.starts_with("on")
-                    && !val_lower.contains("javascript:")
-                    && !val_lower.contains("vbscript:")
-                    && !val_lower.contains("data:text/html")
-                {
-                    clean_attrs.push(' ');
-                    clean_attrs.push_str(attr_name);
-                    clean_attrs.push('=');
-                    clean_attrs.push_str(attr_val);
+            let (raw_val, next_rest) = if let Some(sq) = after_eq.strip_prefix('"') {
+                if let Some(end) = sq.find('"') {
+                    (&sq[..end], &sq[end + 1..])
+                } else {
+                    (sq, "")
                 }
-            } else if let Some(stripped_single) = after_eq.strip_prefix('\'') {
-                let val_end = stripped_single.find('\'').map(|idx| idx + 2).unwrap_or(after_eq.len());
-                let attr_val = &after_eq[..val_end];
-                rest = &after_eq[val_end..];
-                let attr_lower = attr_name.to_lowercase();
-                let val_lower = attr_val.to_lowercase();
-                if !attr_lower.starts_with("on")
-                    && !val_lower.contains("javascript:")
-                    && !val_lower.contains("vbscript:")
-                    && !val_lower.contains("data:text/html")
-                {
-                    clean_attrs.push(' ');
-                    clean_attrs.push_str(attr_name);
-                    clean_attrs.push('=');
-                    clean_attrs.push_str(attr_val);
+            } else if let Some(sq) = after_eq.strip_prefix('\'') {
+                if let Some(end) = sq.find('\'') {
+                    (&sq[..end], &sq[end + 1..])
+                } else {
+                    (sq, "")
                 }
             } else {
                 let val_end = after_eq
-                    .find(|c: char| c.is_whitespace() || c == '/' || c == '>')
+                    .find(|c: char| c.is_whitespace() || c == '>')
                     .unwrap_or(after_eq.len());
-                let attr_val = &after_eq[..val_end];
-                rest = &after_eq[val_end..];
-                let attr_lower = attr_name.to_lowercase();
-                let val_lower = attr_val.to_lowercase();
-                if !attr_lower.starts_with("on")
-                    && !val_lower.contains("javascript:")
-                    && !val_lower.contains("vbscript:")
-                    && !val_lower.contains("data:text/html")
-                {
-                    clean_attrs.push(' ');
-                    clean_attrs.push_str(attr_name);
-                    clean_attrs.push('=');
-                    clean_attrs.push_str(attr_val);
-                }
+                (&after_eq[..val_end], &after_eq[val_end..])
+            };
+            rest = next_rest;
+            if valid_name && !attr_lower.starts_with("on") && !is_dangerous_attr_uri(raw_val) {
+                clean_attrs.push(' ');
+                clean_attrs.push_str(attr_name);
+                clean_attrs.push('=');
+                clean_attrs.push_str(&format_xml_attr_val(raw_val));
             }
         } else {
             rest = after_name;
-            let attr_lower = attr_name.to_lowercase();
-            if !attr_lower.starts_with("on") {
+            if valid_name && !attr_lower.starts_with("on") {
                 clean_attrs.push(' ');
                 clean_attrs.push_str(attr_name);
+                clean_attrs.push_str("=\"");
+                clean_attrs.push_str(attr_name);
+                clean_attrs.push('"');
             }
         }
     }
@@ -1710,47 +1809,6 @@ fn find_tag_end_bounded(text: &str, limit: usize) -> Option<usize> {
     find_tag_end(&text[..win_end])
 }
 
-fn html_named_entity_char(name: &str) -> Option<char> {
-    match name {
-        "nbsp" => Some('\u{00a0}'),
-        "iexcl" => Some('\u{00a1}'),
-        "cent" => Some('\u{00a2}'),
-        "pound" => Some('\u{00a3}'),
-        "yen" => Some('\u{00a5}'),
-        "sect" => Some('\u{00a7}'),
-        "copy" => Some('\u{00a9}'),
-        "laquo" => Some('\u{00ab}'),
-        "reg" => Some('\u{00ae}'),
-        "deg" => Some('\u{00b0}'),
-        "plusmn" => Some('\u{00b1}'),
-        "para" => Some('\u{00b6}'),
-        "middot" => Some('\u{00b7}'),
-        "raquo" => Some('\u{00bb}'),
-        "times" => Some('\u{00d7}'),
-        "divide" => Some('\u{00f7}'),
-        "ndash" => Some('\u{2013}'),
-        "mdash" => Some('\u{2014}'),
-        "lsquo" => Some('\u{2018}'),
-        "rsquo" => Some('\u{2019}'),
-        "sbquo" => Some('\u{201a}'),
-        "ldquo" => Some('\u{201c}'),
-        "rdquo" => Some('\u{201d}'),
-        "bdquo" => Some('\u{201e}'),
-        "dagger" => Some('\u{2020}'),
-        "Dagger" => Some('\u{2021}'),
-        "bull" => Some('\u{2022}'),
-        "hellip" => Some('\u{2026}'),
-        "permil" => Some('\u{2030}'),
-        "prime" => Some('\u{2032}'),
-        "Prime" => Some('\u{2033}'),
-        "lsaquo" => Some('\u{2039}'),
-        "rsaquo" => Some('\u{203a}'),
-        "euro" => Some('\u{20ac}'),
-        "trade" => Some('\u{2122}'),
-        _ => None,
-    }
-}
-
 fn sanitize_text_chunk(chunk: &str, out: &mut String) {
     let bytes = chunk.as_bytes();
     let mut i = 0usize;
@@ -1760,14 +1818,27 @@ fn sanitize_text_chunk(chunk: &str, out: &mut String) {
             if let Some(semi) = chunk[i + 1..].find(';') {
                 if semi > 0 && semi <= 16 {
                     let ent = &chunk[i + 1..i + 1 + semi];
-                    let is_xml_num = ent.starts_with('#')
-                        && if ent.starts_with("#x") || ent.starts_with("#X") {
-                            ent.len() > 2 && ent[2..].chars().all(|c| c.is_ascii_hexdigit())
-                        } else {
-                            ent.len() > 1 && ent[1..].chars().all(|c| c.is_ascii_digit())
-                        };
+                    let is_xml_num = if ent.starts_with("#x") || ent.starts_with("#X") {
+                        ent.len() > 2
+                            && ent[2..].chars().all(|c| c.is_ascii_hexdigit())
+                            && u32::from_str_radix(&ent[2..], 16)
+                                .ok()
+                                .is_some_and(is_valid_xml_codepoint)
+                    } else if let Some(dec) = ent.strip_prefix('#') {
+                        !dec.is_empty()
+                            && dec.chars().all(|c| c.is_ascii_digit())
+                            && dec.parse::<u32>().ok().is_some_and(is_valid_xml_codepoint)
+                    } else {
+                        false
+                    };
                     if matches!(ent, "amp" | "lt" | "gt" | "quot" | "apos") || is_xml_num {
                         out.push_str(&chunk[i..i + semi + 2]);
+                        i += semi + 2;
+                        continue;
+                    }
+                    if ent.starts_with('#') {
+                        // Invalid XML numeric reference (e.g. &#0;, &#11;, &#xD800;): drop it
+                        // rather than emitting fatal XML.
                         i += semi + 2;
                         continue;
                     }
@@ -1889,6 +1960,28 @@ fn clean_chapter_body(text: &str) -> String {
                         }
                     };
                     if !bounded { continue; }
+                    if let Some(open_end) = find_tag_end_bounded(&text[i..], 65536) {
+                        let open_abs_end = i + open_end + 1;
+                        if text[i..open_abs_end].ends_with("/>") {
+                            i = open_abs_end;
+                            stripped_tag = true;
+                            break;
+                        }
+                        if *dangerous_tag == "<embed" {
+                            let after_ws = text[open_abs_end..].trim_start();
+                            if ci_starts_at(after_ws, 0, "</embed") {
+                                if let Some(cend) = find_tag_end_bounded(after_ws, 64) {
+                                    let ws_len = text[open_abs_end..].len() - after_ws.len();
+                                    i = open_abs_end + ws_len + cend + 1;
+                                    stripped_tag = true;
+                                    break;
+                                }
+                            }
+                            i = open_abs_end;
+                            stripped_tag = true;
+                            break;
+                        }
+                    }
                     let win_end = next_boundary(text, (i + 65536).min(text.len()));
                     let close_tag = format!("</{}", &dangerous_tag[1..]);
                     if let Some(close_idx) = ci_find(&text[i..win_end], &close_tag) {
@@ -2460,6 +2553,143 @@ mod mobi_fix_tests {
     fn test_fix20_extract_chapter_title_strips_inner_tags() {
         let title = extract_chapter_title(r#"<h1><span id="filepos_1"></span>My Title</h1>"#, 1);
         assert_eq!(title, "My Title");
+    }
+
+    #[test]
+    fn test_fix21_mobi_header_spec_offsets_and_kf8_exth_121() {
+        let mut rec0 = vec![0u8; 16 + 232];
+        let mobi = &mut rec0[16..];
+        mobi[0..4].copy_from_slice(b"MOBI");
+        mobi[4..8].copy_from_slice(&232u32.to_be_bytes());
+        mobi[64..68].copy_from_slice(&12u32.to_be_bytes()); // first_non_book_index (Rec0 0x50)
+        mobi[68..72].copy_from_slice(&280u32.to_be_bytes()); // title_offset (Rec0 0x54)
+        mobi[72..76].copy_from_slice(&11u32.to_be_bytes()); // title_len (Rec0 0x58)
+        mobi[92..96].copy_from_slice(&5u32.to_be_bytes()); // first_image_index (Rec0 0x6C)
+        mobi[112..116].copy_from_slice(&0x40u32.to_be_bytes()); // exth_flags (Rec0 0x80)
+        mobi[226..228].copy_from_slice(&3u16.to_be_bytes()); // extra_flags (Rec0 0xF2)
+
+        // Append EXTH with record 121 (KF8 boundary offset = 42)
+        rec0.extend_from_slice(b"EXTH");
+        rec0.extend_from_slice(&24u32.to_be_bytes());
+        rec0.extend_from_slice(&1u32.to_be_bytes());
+        rec0.extend_from_slice(&121u32.to_be_bytes());
+        rec0.extend_from_slice(&12u32.to_be_bytes());
+        rec0.extend_from_slice(&42u32.to_be_bytes());
+
+        let hdr = MobiHeader::parse(&rec0).unwrap().unwrap();
+        assert_eq!(hdr.first_non_book_index, 12);
+        assert_eq!(hdr.title_offset, 280);
+        assert_eq!(hdr.title_len, 11);
+        assert_eq!(hdr.first_image_index, 5);
+        assert_eq!(hdr.exth_flags, 0x40);
+        assert_eq!(hdr.extra_flags, 3);
+        assert_eq!(hdr.kf8_boundary_offset, Some(42));
+    }
+
+    #[test]
+    fn test_fix22_xhtml_attr_sanitization_and_entity_xss() {
+        let out = clean_chapter_body(
+            r#"<p align=center title="A&B &nbsp; C"><a href="&#106;avascript:alert(1)" data-q="x">Link</a></p>"#,
+        );
+        assert!(out.contains(r#"align="center""#), "unquoted attr not quoted: {out}");
+        assert!(out.contains("A&amp;B"), "bare & in attr not escaped: {out}");
+        assert!(!out.contains("&nbsp;"), "HTML entity &nbsp; left in attr: {out}");
+        assert!(!out.to_ascii_lowercase().contains("javascript"), "entity-encoded XSS survived: {out}");
+    }
+
+    #[test]
+    fn test_fix23_invalid_xml_numeric_char_refs_and_title_controls() {
+        let body = clean_chapter_body("<p>Ok&#0;Bad&#11;Hex&#xD800;End&#65;</p>");
+        assert!(!body.contains("&#0;") && !body.contains("&#11;") && !body.contains("&#xD800;"), "got: {body}");
+        assert!(body.contains("&#65;"), "valid numeric ref dropped: {body}");
+
+        let title = extract_chapter_title("<h1>Part\x00\x0B One&nbsp;&amp;&nbsp;Two</h1>", 1);
+        assert_eq!(title, "Part One\u{00A0}&\u{00A0}Two");
+    }
+
+    #[test]
+    fn test_fix24_pagebreak_div_balance_and_filepos_quoted_gt() {
+        let html = r#"<p>Ch1</p><div style="page-break-before:always"><p>Ch2</p></div>"#;
+        let chs = split_into_chapters(html);
+        assert_eq!(chs.len(), 2);
+        assert!(!chs[0].body.contains("</div>"));
+        assert!(chs[1].body.contains("<div") && chs[1].body.contains("</div>"), "unbalanced div: {}", chs[1].body);
+
+        // Quoted '>' inside alt attribute must not trick anchor injection into splitting the tag
+        let html2 = r#"<p><a filepos="15">go</a><img alt="a > b" src="x.png"/>text</p>"#;
+        let chs2 = split_into_chapters(html2);
+        assert!(!chs2[0].body.contains(r#"alt="a > <span"#), "anchor injected inside tag: {}", chs2[0].body);
+    }
+
+    #[test]
+    fn test_fix25_self_closing_iframe_embed_and_svg_image() {
+        let out = clean_chapter_body(r#"<iframe src="a"/><p>Keep me</p></iframe><embed src="b"><p>Keep me too</p></embed>"#);
+        assert!(out.contains("<p>Keep me</p>"), "self-closing iframe ate content: {out}");
+        assert!(out.contains("<p>Keep me too</p>"), "void embed ate content: {out}");
+
+        let mut m1 = HashMap::new();
+        m1.insert(1usize, "images/img_0001.jpg".to_string());
+        let svg_img = rewrite_images_and_links(r#"<image recindex="1"></image>"#, &m1, &HashMap::new());
+        assert_eq!(svg_img, r#"<image src="images/img_0001.jpg"></image>"#);
+    }
+
+    #[test]
+    fn test_fix26_unquoted_attr_with_slash_and_short_header_len() {
+        let cleaned = clean_chapter_body("<img src=images/cover.jpg><a href=https://example.com/p>x</a>");
+        assert!(cleaned.contains(r#"src="images/cover.jpg""#), "unquoted src truncated: {cleaned}");
+        assert!(cleaned.contains(r#"href="https://example.com/p""#), "unquoted href truncated: {cleaned}");
+
+        // Short header_len (32) must not read fields past header_len
+        let mut rec0 = vec![0u8; 16 + 128];
+        let mobi = &mut rec0[16..];
+        mobi[0..4].copy_from_slice(b"MOBI");
+        mobi[4..8].copy_from_slice(&32u32.to_be_bytes());
+        mobi[64..68].copy_from_slice(&99u32.to_be_bytes());
+        mobi[92..96].copy_from_slice(&88u32.to_be_bytes());
+        mobi[112..116].copy_from_slice(&0x40u32.to_be_bytes());
+        let hdr = MobiHeader::parse(&rec0).unwrap().unwrap();
+        assert_eq!(hdr.first_non_book_index, 0);
+        assert_eq!(hdr.first_image_index, 0);
+        assert_eq!(hdr.exth_flags, 0);
+    }
+
+    #[test]
+    fn test_fix27_zero_padded_filepos_and_offset_preservation() {
+        let mut m1 = HashMap::new();
+        m1.insert(1usize, "images/img_0001.jpg".to_string());
+        let prefix = r#"<p><img recindex="1"><br><a filepos="0000000080">Jump</a></p><mbp:pagebreak/>"#;
+        // Pad so byte offset 80 lands right at "Target" in chapter 2
+        let ch2_start = prefix.len();
+        let pad_len = 80usize.saturating_sub(ch2_start);
+        let pad = "a".repeat(pad_len);
+        let html = format!("{}{}Target paragraph", prefix, pad);
+        assert_eq!(html.find("Target paragraph"), Some(80));
+
+        let chs = split_into_chapters_with_images(&html, Some((&m1, &HashMap::new())));
+        assert_eq!(chs.len(), 2);
+        assert!(
+            chs[0].body.contains(r#"href="ch_0002.xhtml#filepos_80""#),
+            "zero-padded filepos link mismatch: {}",
+            chs[0].body
+        );
+        assert!(
+            chs[1].body.contains(r#"<span id="filepos_80"></span>Target paragraph"#),
+            "anchor shifted by preceding img/br rewrite: {}",
+            chs[1].body
+        );
+    }
+
+    #[test]
+    fn test_fix28_rtl_svg_mathml_and_nested_headings() {
+        let mut m1 = HashMap::new();
+        m1.insert(1usize, "images/img_0001.jpg".to_string());
+        let html = r#"<div dir="rtl"><h1><span>الفصل <b>الأول</b></span></h1><svg><image recindex="1"></image></svg><math><mi>x</mi><mo>+</mo><mn>1</mn></math></div>"#;
+        let chs = split_into_chapters_with_images(html, Some((&m1, &HashMap::new())));
+        assert_eq!(chs.len(), 1);
+        assert_eq!(chs[0].title, "الفصل الأول");
+        assert!(chs[0].body.contains(r#"dir="rtl""#), "dir=rtl lost: {}", chs[0].body);
+        assert!(chs[0].body.contains(r#"<image src="images/img_0001.jpg"></image>"#), "SVG image broken: {}", chs[0].body);
+        assert!(chs[0].body.contains("<math><mi>x</mi><mo>+</mo><mn>1</mn></math>"), "MathML broken: {}", chs[0].body);
     }
 }
 

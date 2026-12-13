@@ -17,7 +17,12 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const html = readFileSync(join(root, 'src/index.html'), 'utf8');
-const rust = readFileSync(join(root, 'src-tauri/src/lib.rs'), 'utf8');
+const rust = [
+  'src-tauri/src/lib.rs',
+  'src-tauri/src/protocol.rs',
+  'src-tauri/src/tts.rs',
+  'src-tauri/src/xml_entities.rs',
+].map(p => readFileSync(join(root, p), 'utf8')).join('\n');
 const rustMobi = readFileSync(join(root, 'src-tauri/src/mobi.rs'), 'utf8');
 const conf = readFileSync(join(root, 'src-tauri/tauri.conf.json'), 'utf8');
 

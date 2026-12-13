@@ -1,4 +1,4 @@
-/* global effMarginVertical, FOLIO_ENTITIES, ipcToBuffer, installBrokenImageTiles, recreateRendition */
+/* global effMarginVertical, FOLIO_ENTITIES, ipcToBuffer, installBrokenImageTiles, recreateRendition, FolioFXL, fxlActive, iframeEventToViewport, setBionic, onRelocatedCold */
 // Bugfix guards for the 2026-11-10..14 fix batch (commits de477a1, 893e8e3,
 // fcbeebf). Each test replays one bug from that batch that no other spec
 // pins; the expected values are derived from the live code at HEAD 6f5b526.
@@ -1324,4 +1324,227 @@ test('BUG42 recreateRendition clears dead spine content hooks so count stays 1 (
   expect(counts.before).toBe(1);
   expect(counts.after1).toBe(1);
   expect(counts.after2).toBe(1);
+});
+
+test('BUG43 fxlActive honors FolioFXL before book.package resolves', async ({ page }) => {
+  await fresh(page);
+  const res = await page.evaluate(() => {
+    state.book = { package: undefined };
+    FolioFXL = { layout: 'pre-paginated', pageW: 600, pageH: 900 };
+    const active = fxlActive();
+    FolioFXL = null;
+    state.book = null;
+    return active;
+  });
+  expect(res).toBe(true);
+});
+
+test('BUG44 ensureEpubUrlPatched preserves data: and blob: URIs under folio-cache:', async ({ page }) => {
+  await fresh(page);
+  const res = await page.evaluate(() => {
+    ensureEpubUrlPatched();
+    const fakeBook = {
+      url: { protocol: 'folio-cache:', origin: 'null', Url: { host: 'abc' }, path: () => ({ resolve: x => '/' + x }) },
+      path: { resolve: x => 'OEBPS/' + x },
+    };
+    return {
+      dataUri: ePub.Book.prototype.resolve.call(fakeBook, 'data:image/png;base64,AAA'),
+      blobUri: ePub.Book.prototype.resolve.call(fakeBook, 'blob:https://example.com/123'),
+      relPath: ePub.Book.prototype.resolve.call(fakeBook, 'img/cover.png'),
+    };
+  });
+  expect(res.dataUri).toBe('data:image/png;base64,AAA');
+  expect(res.blobUri).toBe('blob:https://example.com/123');
+  expect(res.relPath).toContain('folio-cache://abc/');
+});
+
+test('BUG45 applyChapterBase updates namespaced xlink:href via setAttributeNS', async ({ page }) => {
+  await fresh(page);
+  const res = await page.evaluate(() => {
+    const xhtml = '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:xlink="http://www.w3.org/1999/xlink"><body><svg><image xlink:href="images/cover.jpg"/></svg></body></html>';
+    const doc = new DOMParser().parseFromString(xhtml, 'application/xhtml+xml');
+    applyChapterBase(doc, 'http://folio-cache.localhost/hash/OEBPS/text/ch1.xhtml');
+    const img = doc.querySelector('image');
+    return img.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
+  });
+  expect(res).toBe('http://folio-cache.localhost/hash/OEBPS/text/images/cover.jpg');
+});
+
+test('BUG46 openBuffer failure clears state.book and state.rendition', async ({ page }) => {
+  await fresh(page);
+  const res = await page.evaluate(async () => {
+    const origOpen = ePub.Book.prototype.open;
+    const origRenderTo = ePub.Book.prototype.renderTo;
+    ePub.Book.prototype.open = function(){ return Promise.resolve(); };
+    ePub.Book.prototype.renderTo = function(){
+      return {
+        display: () => Promise.reject(new Error('corrupt spine')),
+        on: () => {},
+        hooks: { content: { register: () => {} } },
+        themes: { register: () => {}, default: () => {}, fontSize: () => {} },
+        destroy: () => {},
+      };
+    };
+    try{
+      await openBuffer(new Uint8Array([1, 2, 3, 4]).buffer, 'CorruptBook');
+      return {
+        hasBook: !!state.book,
+        hasRendition: !!state.rendition,
+        isLanding: document.body.classList.contains('state-landing'),
+      };
+    }finally{
+      ePub.Book.prototype.open = origOpen;
+      ePub.Book.prototype.renderTo = origRenderTo;
+    }
+  });
+  expect(res.hasBook).toBe(false);
+  expect(res.hasRendition).toBe(false);
+  expect(res.isLanding).toBe(true);
+});
+
+test('BUG47 loadFile rejects raw MOBI without desktop file path and sanitizeChapterHtml avoids double doctype', async ({ page }) => {
+  await fresh(page);
+  const res = await page.evaluate(() => {
+    const html = sanitizeChapterHtml('<html><body><p>Hi</p></body></html>');
+    const doctypeCount = (html.match(/<!DOCTYPE html>/gi) || []).length;
+    const f = new File([new Uint8Array([1, 2, 3])], 'sample.mobi', { type: 'application/x-mobipocket-ebook' });
+    loadFile(f);
+    return {
+      doctypeCount,
+      hasBook: !!state.book,
+      loading: state.loading,
+    };
+  });
+  expect(res.doctypeCount).toBe(1);
+  expect(res.hasBook).toBe(false);
+  expect(res.loading).toBe(false);
+});
+
+test('BUG48 iframeEventToViewport translates iframe coordinates and leaves top-window events unchanged', async ({ page }) => {
+  await fresh(page);
+  const res = await page.evaluate(() => {
+    const iframe = document.createElement('iframe');
+    iframe.style.cssText = 'position:fixed;left:120px;top:80px;width:200px;height:200px;border:0;';
+    document.body.appendChild(iframe);
+    try {
+      const iDoc = iframe.contentDocument;
+      iDoc.body.innerHTML = '<span id="t">x</span>';
+      const span = iDoc.getElementById('t');
+      const fakeIframeEvt = { clientX: 50, clientY: 30, view: iframe.contentWindow, target: span };
+      const translated = iframeEventToViewport(fakeIframeEvt);
+      const topEvt = { clientX: 50, clientY: 30 };
+      const plain = iframeEventToViewport(topEvt);
+      return { translated, plain };
+    } finally {
+      iframe.remove();
+    }
+  });
+  expect(res.translated.x).toBe(170);
+  expect(res.translated.y).toBe(110);
+  expect(res.plain).toEqual({ x: 50, y: 30 });
+});
+
+test('BUG49 StoreKV.hydrate flushes new pre-init keys and closeBook clears LocEngine.wantTitle', async ({ page }) => {
+  await fresh(page);
+  const res = await page.evaluate(async () => {
+    LocEngine.wantTitle = 'StaleBook';
+    await closeBook();
+    const wantAfterClose = LocEngine.wantTitle;
+
+    StoreKV.mem.set('preinit-new-key', 'v123');
+    await StoreKV.hydrate();
+    const persisted = await StoreKV.idbGet('preinit-new-key');
+    return { wantAfterClose, persisted };
+  });
+  expect(res.wantAfterClose).toBeNull();
+  expect(res.persisted).toBe('v123');
+});
+
+test('BUG50 TTS.speakNext does not demote Kitten on pause mid-decode and loadFile respects openEpubPath._busy', async ({ page }) => {
+  await fresh(page);
+  const res = await page.evaluate(async () => {
+    window.__folioPendingQueue = [];
+    openEpubPath._busy = true;
+    const f = new File([new Uint8Array([1, 2, 3])], 'queued.epub', { type: 'application/epub+zip' });
+    loadFile(f, 'C:\\books\\queued.epub');
+    const qLen = window.__folioPendingQueue.length;
+    const qPath = window.__folioPendingQueue[0] && window.__folioPendingQueue[0].optionalPath;
+    openEpubPath._busy = false;
+    window.__folioPendingQueue = [];
+
+    TTS.active = true;
+    TTS.stopped = false;
+    TTS.paused = false;
+    TTS._pageEngine = 'kitten';
+    TTS.groups = [{ start: 0, end: 0, text: 'Hello.' }];
+    TTS.si = 0;
+    TTS.gen = 77;
+    const origEnsure = TTS.ensureModel;
+    const origSynth = TTS.synthesizeGroup;
+    const origPlay = TTS.playWav;
+    TTS.ensureModel = async () => true;
+    TTS.synthesizeGroup = async () => new Uint8Array([1, 2, 3, 4]);
+    TTS.playWav = async () => { TTS.paused = true; return false; };
+    try {
+      await TTS.speakNext(77);
+      return { qLen, qPath, pageEngine: TTS._pageEngine };
+    } finally {
+      TTS.ensureModel = origEnsure;
+      TTS.synthesizeGroup = origSynth;
+      TTS.playWav = origPlay;
+      TTS.active = false;
+      TTS.paused = false;
+    }
+  });
+  expect(res.qLen).toBe(1);
+  expect(res.qPath).toBe('C:\\books\\queued.epub');
+  expect(res.pageEngine).toBe('kitten');
+});
+
+test('BUG51 bionifyDoc completes >120 nodes on detached documents when detached=true', async ({ page }) => {
+  await fresh(page);
+  const res = await page.evaluate(async () => {
+    const html = '<html><body>' + Array.from({ length: 150 }, (_, i) => `<p>Word${i} alpha beta</p>`).join('') + '</body></html>';
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    settings.bionic = true;
+    doc.body.dataset.fioBionic = '1';
+    await bionifyDoc(doc);
+    const ps = doc.querySelectorAll('p');
+    const lastHasBold = !!ps[149].querySelector('b.fio-b');
+    settings.bionic = false;
+    return { defaultViewNull: doc.defaultView === null, lastHasBold };
+  });
+  expect(res.defaultViewNull).toBe(true);
+  expect(res.lastHasBold).toBe(true);
+});
+
+test('BUG52 setBionic clears stale pageCache HTML snapshots', async ({ page }) => {
+  await fresh(page);
+  const res = await page.evaluate(() => {
+    pageCache.setChapterHtml('<!DOCTYPE html><html><body>stale</body></html>', 2);
+    setBionic(true);
+    const afterOn = pageCache.getChapterHtml(2);
+    setBionic(false);
+    return { afterOn, unkeyed: pageCache.cachedChapterHtml };
+  });
+  expect(res.afterOn).toBeNull();
+  expect(res.unkeyed).toBeNull();
+});
+
+test('BUG53 onRelocatedCold updates pageCache before saving :ctx snippet', async ({ page }) => {
+  await fresh(page);
+  await openDemoReady(page);
+  const res = await page.evaluate(() => {
+    state.posKey = 'pos:reloc-ctx-test';
+    StoreKV.del('pos:reloc-ctx-test:ctx');
+    pageCache.clear();
+    const loc = state.rendition.currentLocation();
+    onRelocatedCold(loc);
+    return {
+      ctx: StoreKV.get('pos:reloc-ctx-test:ctx'),
+      hasPage: !!pageCache.getPage(0),
+    };
+  });
+  expect(res.hasPage).toBe(true);
+  expect(res.ctx && res.ctx.text && res.ctx.text.length > 0).toBe(true);
 });

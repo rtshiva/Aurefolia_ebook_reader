@@ -8,7 +8,7 @@ fn main() {
     if !curr.contains("msWebView2EnableSharedArrayBuffer") {
       let trimmed = curr.trim();
       let new_args = if trimmed.is_empty() {
-        "--enable-features=msWebView2EnableSharedArrayBuffer --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection".to_string()
+        "--enable-features=msWebView2EnableSharedArrayBuffer --disable-features=msWebOOUI,msPdfOOUI".to_string()
       } else if let Some(idx) = trimmed.find("--enable-features=") {
         let after = idx + "--enable-features=".len();
         let rest = &trimmed[after..];

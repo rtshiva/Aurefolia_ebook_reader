@@ -382,7 +382,7 @@ body.state-landing .jump-anchor{display:none!important;}
 .arrow:active{transform:scale(.94)}
 .arrow.disabled{pointer-events:none!important;cursor:default;}
 #stage:hover .arrow.disabled{opacity:0.22!important;}
-#btnPrev{grid-column:1}#btnNext{grid-column:3}
+#btnPrev{grid-column:1;justify-self:end;margin-right:16px}#btnNext{grid-column:3;justify-self:start;margin-left:16px}
 body:not(.state-reading) .arrow{opacity:0!important;pointer-events:none}
 #stage.no-arrows :is(#btnPrev,#btnNext){opacity:0!important;pointer-events:none}
 @media(hover:none){#stage:hover .arrow{opacity:0}}
@@ -1960,62 +1960,80 @@ function isSafeStylesheetUrl(href){
   return false;
 }
 
+function sanitizeParsedDoc(doc){
+  if(!doc || !doc.body) return '';
+  // FORM/SCRIPT/IFRAME/etc. are forbidden; LINK is handled with targeted
+  // validation so local/packaged EPUB stylesheets survive in the snapshot
+  // cache while remote tracking beacons are removed.
+  const FORBIDDEN_TAGS = ['SCRIPT', 'IFRAME', 'OBJECT', 'EMBED', 'BASE', 'META', 'FORM'];
+  const removeNodes = [];
+
+  // TreeWalker never descends into <template>.content — sanitize those
+  // document fragments explicitly or hidden dangerous nodes survive both
+  // sanitizers (Footnotes importNode deep-copies them into the popup).
+  const sanitizeRoot = (root) => {
+    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, null);
+    let node = walker.currentNode;
+    while(node){
+      const upperName = String(node.nodeName || '').toUpperCase();
+      if(FORBIDDEN_TAGS.includes(upperName)){
+        removeNodes.push(node);
+      } else if(upperName === 'LINK'){
+        const rel = (node.getAttribute('rel') || '').toLowerCase().trim();
+        const href = (node.getAttribute('href') || '').trim();
+        if(rel !== 'stylesheet' || !isSafeStylesheetUrl(href)){
+          removeNodes.push(node);
+        }
+      } else {
+        // Strip dangerous attributes
+        if(node.attributes){
+          for(let i = node.attributes.length - 1; i >= 0; i--){
+            const attr = node.attributes[i];
+            const name = attr.name.toLowerCase();
+            const val = attr.value.replace(/[\u0000-\u0020]/g, '').toLowerCase();
+            if(name.startsWith('on') || val.startsWith('javascript:') || val.startsWith('vbscript:') || val.startsWith('data:text/html') || val.startsWith('data:application/xhtml+xml') || val.startsWith('data:image/svg+xml')){
+              node.removeAttribute(attr.name);
+            }
+          }
+        }
+        if(upperName === 'TEMPLATE' && node.content) sanitizeRoot(node.content);
+      }
+      node = walker.nextNode();
+    }
+  };
+  sanitizeRoot(doc.documentElement);
+
+  for(const n of removeNodes){
+    if(n.parentNode) n.parentNode.removeChild(n);
+  }
+
+  return '<!DOCTYPE html>' + doc.documentElement.outerHTML;
+}
+
+function sanitizeChapterDoc(srcDoc){
+  if(!srcDoc || !srcDoc.documentElement) return '';
+  try{
+    const scratch = document.implementation.createHTMLDocument('');
+    const cloned = scratch.importNode(srcDoc.documentElement, true);
+    scratch.replaceChild(cloned, scratch.documentElement);
+    return sanitizeParsedDoc(scratch);
+  }catch(e){
+    return sanitizeChapterHtml(srcDoc.documentElement.outerHTML);
+  }
+}
+
 function sanitizeChapterHtml(rawHtml){
   if(!rawHtml || typeof rawHtml !== 'string') return '';
   try{
     const parser = new DOMParser();
     const doc = parser.parseFromString(rawHtml, 'text/html');
-    if(!doc || !doc.body) return '';
-
-    // FORM/SCRIPT/IFRAME/etc. are forbidden; LINK is handled with targeted
-    // validation so local/packaged EPUB stylesheets survive in the snapshot
-    // cache while remote tracking beacons are removed.
-    const FORBIDDEN_TAGS = ['SCRIPT', 'IFRAME', 'OBJECT', 'EMBED', 'BASE', 'META', 'FORM'];
-    const removeNodes = [];
-
-    // TreeWalker never descends into <template>.content — sanitize those
-    // document fragments explicitly or hidden dangerous nodes survive both
-    // sanitizers (Footnotes importNode deep-copies them into the popup).
-    const sanitizeRoot = (root) => {
-      const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, null);
-      let node = walker.currentNode;
-      while(node){
-        const upperName = String(node.nodeName || '').toUpperCase();
-        if(FORBIDDEN_TAGS.includes(upperName)){
-          removeNodes.push(node);
-        } else if(upperName === 'LINK'){
-          const rel = (node.getAttribute('rel') || '').toLowerCase().trim();
-          const href = (node.getAttribute('href') || '').trim();
-          if(rel !== 'stylesheet' || !isSafeStylesheetUrl(href)){
-            removeNodes.push(node);
-          }
-        } else {
-          // Strip dangerous attributes
-          if(node.attributes){
-            for(let i = node.attributes.length - 1; i >= 0; i--){
-              const attr = node.attributes[i];
-              const name = attr.name.toLowerCase();
-              const val = attr.value.replace(/[\u0000-\u0020]/g, '').toLowerCase();
-              if(name.startsWith('on') || val.startsWith('javascript:') || val.startsWith('vbscript:') || val.startsWith('data:text/html') || val.startsWith('data:application/xhtml+xml') || val.startsWith('data:image/svg+xml')){
-                node.removeAttribute(attr.name);
-              }
-            }
-          }
-          if(upperName === 'TEMPLATE' && node.content) sanitizeRoot(node.content);
-        }
-        node = walker.nextNode();
-      }
-    };
-    sanitizeRoot(doc.documentElement);
-
-    for(const n of removeNodes){
-      if(n.parentNode) n.parentNode.removeChild(n);
-    }
-
-    return '<!DOCTYPE html>' + doc.documentElement.outerHTML;
+    return sanitizeParsedDoc(doc);
   }catch(e){
-    // Fallback in case of parse failure
-    return rawHtml.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
+    // Fallback in case of parse failure: strip dangerous elements, event handlers, and URIs
+    return String(rawHtml || '')
+      .replace(/<(script|iframe|object|embed|form|base|meta)\b[\s\S]*?(?:<\/\1>|\/?>)/gi, '')
+      .replace(/\s+on[a-z0-9_-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/(?:javascript|vbscript|data\s*:\s*text\/html)\s*:/gi, 'blocked:');
   }
 }
 
@@ -2053,6 +2071,10 @@ const Dbg = {
   _totals: new Map(),
   get on(){ return !!settings.debugLog && !window.__FOLIO_RELEASE_BUILD__; },
   log(tag, msg, data){
+    if(Array.isArray(window.__folioFlowTrace)){
+      window.__folioFlowTrace.push({ tag, msg: String(msg), d: data || null });
+      if(window.__folioFlowTrace.length > this.MAX) window.__folioFlowTrace.shift();
+    }
     if(!this.on) return;
     if(!this.t0) this.t0 = Date.now();
     this.ring.push({ t: Date.now() - this.t0, tag, msg: String(msg), d: data || null });
@@ -2476,6 +2498,7 @@ function effMarginVertical(){
    at first onContent. */
 let FolioFXL = null;   // { layout:'pre-paginated', pageW, pageH } | null
 function fxlActive(){
+  if(FolioFXL && FolioFXL.layout === 'pre-paginated') return true;
   return !!(state.book && state.book.package && state.book.package.metadata &&
             state.book.package.metadata.layout === 'pre-paginated');
 }
@@ -2714,16 +2737,19 @@ function buildCSS(){
   const lh = effLineHeight();
   const ls = effLetterSpacing();
   const ws = effWordSpacing();
+  const v0 = el('viewer');
+  const rawSlot = v0 ? Math.round(v0.getBoundingClientRect().width / 2) : 0;
+  const leafSlot = state.spreadOn ? (rawSlot > 0 ? rawSlot : Math.round(effWidth() / 2)) : 0;
   const hash = thKey + '|' + settings.font + '|' + fs + '|' + lh + '|' + ls + '|' + ws + '|' +
     settings.justify + '|' + settings.dropCaps + '|' + settings.indent + '|' + settings.oldstyle + '|' +
     settings.bionic + '|' + settings.guide +
     '|' + settings.pageMarginTop + '|' + settings.pageMarginBottom +
     '|' + Math.round(spreadMetrics().gutter/2) + '|' + (settings.pageOrnaments ? 1 : 0) +
-    '|' + (state.spreadOn ? Math.round(effWidth()/2) : 0) +
+    '|' + leafSlot +
     '|' + (fxlActive() ? 'x' : 'r');   // the cache is global — FXL books bake a different leaf rule
-  if(hash === _cssHash) return _cssCache;
-  _cssHash = hash;
-  Dbg.log('CSS', 'bake', { slot: state.spreadOn ? Math.round(((el('viewer')||{getBoundingClientRect:()=>({width:0})}).getBoundingClientRect().width) / 2) : 0, spread: !!state.spreadOn });
+  if(rawSlot > 0 && hash === _cssHash) return _cssCache;
+  if(rawSlot > 0) _cssHash = hash;
+  Dbg.log('CSS', 'bake', { slot: leafSlot, spread: !!state.spreadOn });
   const t = THEMES[thKey]||THEMES.paper;
   const stack = (FONTS[settings.font]||FONTS.literata).stack;
   const j = settings.justify;
@@ -2874,7 +2900,7 @@ body.folio-image-only svg{
   margin:auto !important;
   display:block !important;
 }
-body.folio-image-only #folio-pcs{display:none !important;}
+html.folio-image-only #folio-pcs, body.folio-image-only #folio-pcs{display:none !important;}
 ${state.spreadOn ? (() => {
   /* Book-on-table opening leaf: the FIRST section (cover/titlepage, <= 2 pages,
      gated at relocation) shifts its whole body box one page-slot right inside
@@ -2882,11 +2908,8 @@ ${state.spreadOn ? (() => {
      book. Paint-only transform — body scrollWidth, epub.js column mapping and
      CFIs are untouched. The html canvas goes TRANSPARENT: the body (shifted
      right) still paints the right half, and the left half shows the desk
-     through — the closed-book-kept-on-the-table look. Slot = ACTUAL viewer
-     width / 2 (two slots per spread, gutter on the fold) — not effWidth(),
-     which can disagree with the clamped stage. */
-  const v0 = el('viewer');
-  const slot = v0 ? Math.round(v0.getBoundingClientRect().width / 2) : 0;
+     through — the closed-book-kept-on-the-table look. */
+  const slot = leafSlot;
   if(!(slot > 0)) return '';
   /* The transparent gradient is load-bearing: with html's background-color
      alone transparent, CSS canvas propagation would repaint the WHOLE iframe
@@ -3070,6 +3093,7 @@ const StoreKV = {
         r.onerror = () => res([]);
       });
     }catch(e){ return; }
+    const keySet = new Set(keys);
     for(const k of keys){
       // A write that landed before init resolved is newer than the stored
       // copy — keep it and re-persist instead of letting hydration clobber.
@@ -3079,6 +3103,13 @@ const StoreKV = {
       if(this._deleted && this._deleted.has(k)) continue;
       if(this.mem.has(k)){ this.idbPut(k, this.mem.get(k)); continue; }
       if(this.validShape(k, val)) this.mem.set(k, val);
+    }
+    // Brand-new keys written before init() finished are not in IDB's key
+    // list yet — persist them now so they survive reload.
+    for(const [k, v] of this.mem){
+      if(!keySet.has(k) && !(this._deleted && this._deleted.has(k))){
+        this.idbPut(k, v);
+      }
     }
   },
   /* Shape-check the records the app depends on; a wrong-shaped entry (e.g.
@@ -3132,11 +3163,14 @@ const BookStorage = {
   STORE_NAME: 'books',
   SEARCH_STORE: 'search-index',
   _db: null,
+  _dbPromise: null,
 
   async getDB(){
     if(this._db) return this._db;
-    return new Promise((resolve, reject) => {
+    if(this._dbPromise) return this._dbPromise;
+    this._dbPromise = new Promise((resolve, reject) => {
       if(!('indexedDB' in window)){
+        this._dbPromise = null;
         reject(new Error('IndexedDB not supported'));
         return;
       }
@@ -3153,10 +3187,13 @@ const BookStorage = {
       };
       req.onsuccess = e => {
         this._db = e.target.result;
+        this._dbPromise = null;
         resolve(this._db);
       };
-      req.onerror = e => reject(e.target.error);
+      req.onerror = e => { this._dbPromise = null; reject(e.target.error); };
+      req.onblocked = () => { this._dbPromise = null; reject(new Error('IndexedDB open blocked')); };
     });
+    return this._dbPromise;
   },
 
   async saveBook(record){
@@ -3181,9 +3218,10 @@ const BookStorage = {
           try{
             const req = store.put(item);
             req.onsuccess = () => resolve(true);
-            req.onerror = () => {
+            req.onerror = (e) => {
               if(item.buffer){
                 try{
+                  if(e && e.preventDefault) e.preventDefault();
                   item.buffer = null;
                   const req2 = store.put(item);
                   req2.onsuccess = () => resolve(true);
@@ -3231,10 +3269,13 @@ const BookStorage = {
   async updateProgress(title, pct, cfi){
     try{
       const db = await this.getDB();
-      return new Promise((resolve, reject) => {
+      return new Promise((resolve) => {
         const tx = db.transaction(this.STORE_NAME, 'readwrite');
         const store = tx.objectStore(this.STORE_NAME);
         const getReq = store.get(title);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+        tx.onabort = () => resolve(false);
         getReq.onsuccess = () => {
           const item = getReq.result;
           if(item){
@@ -3243,9 +3284,7 @@ const BookStorage = {
             item.timestamp = Date.now();
             store.put(item);
           }
-          resolve(true);
         };
-        getReq.onerror = () => resolve(false);
       });
     }catch(e){
       return false;
@@ -3393,6 +3432,7 @@ async function closeBook(){
   flushBookStat();
   lastStatCfi = null;
   LocEngine.data = null;
+  LocEngine.wantTitle = null;
   if(typeof pageCache !== 'undefined') pageCache.clear();
   SearchIndex.clear();
   Ribbon.clear();
@@ -3708,7 +3748,7 @@ function ensureEpubUrlPatched(){
   ePub.__urlPatched = true;
   const origBookResolve = ePub.Book.prototype.resolve;
   ePub.Book.prototype.resolve = function(t, e){
-    if(t && t.indexOf('://') > -1) return t;
+    if(t && (t.indexOf('://') > -1 || /^(?:data|blob|about|mailto|tel):/i.test(t))) return t;
     if(this.url && this.url.protocol === 'folio-cache:' && this.url.origin === 'null'){
       let i = t;
       if(this.path) i = this.path.resolve(t);
@@ -3729,7 +3769,7 @@ function ensureEpubUrlPatched(){
       const UrlClass = this.url.constructor;
       const origUrlResolve = UrlClass.prototype.resolve;
       UrlClass.prototype.resolve = function(x){
-        if(x && x.indexOf('://') > -1) return x;
+        if(x && (x.indexOf('://') > -1 || /^(?:data|blob|about|mailto|tel):/i.test(x))) return x;
         if(this.origin === 'null' && this.protocol){
           const host = (this.Url && this.Url.host) ? this.Url.host : '';
           const prefix = this.protocol + '//' + host;
@@ -3928,15 +3968,17 @@ async function sanitizeEpubEntities(buf){
 // per open, downscale to a 200px JPEG thumb, and attach it to the recent
 // record the shelf already renders (fire-and-forget; never blocks the open).
 async function cacheBookCover(book, title){
+  let url = null;
   try{
     if(!book || !title || title === 'Untitled') return;
+    if(state.book !== book) return;
     const targetTitle = (state.currentTitle && state.currentTitle !== 'Untitled') ? state.currentTitle : title;
     const thumbKey = 'thumb:' + targetTitle;
     if(typeof StoreKV !== 'undefined' && StoreKV.get(thumbKey)) return;
-    let url = null;
     if(typeof book.coverUrl === 'function'){
       try{ url = await book.coverUrl(); }catch(e){}
     }
+    if(state.book !== book) return;
     if(!url && book.packaging && book.packaging.coverPath){
       if(book.archived && book.archive && typeof book.archive.createUrl === 'function'){
         try{ url = await book.archive.createUrl(book.packaging.coverPath); }catch(e){}
@@ -3944,6 +3986,7 @@ async function cacheBookCover(book, title){
         url = book.resolve(book.packaging.coverPath);
       }
     }
+    if(state.book !== book) return;
     if(!url || !isSafeImageUrl(String(url))) return;
     const img = await new Promise((res, rej) => {
       const im = new Image();
@@ -3952,19 +3995,23 @@ async function cacheBookCover(book, title){
       im.onerror = rej;
       im.src = url;
     });
+    if(state.book !== book) return;
     if(!img.naturalWidth) return;
     const scale = Math.min(1, 240 / img.naturalWidth);
     const cv = document.createElement('canvas');
     cv.width = Math.max(1, Math.round(img.naturalWidth * scale));
     cv.height = Math.max(1, Math.round((img.naturalHeight || 300) * scale));
     cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
-    if(typeof url === 'string' && url.startsWith('blob:')){
-      try{ URL.revokeObjectURL(url); }catch(e){}
-    }
     const dataUrl = cv.toDataURL('image/jpeg', 0.82);
+    if(state.book !== book) return;
     const finalTitle = (state.currentTitle && state.currentTitle !== 'Untitled') ? state.currentTitle : targetTitle;
     updateRecentThumb(finalTitle, dataUrl);
   }catch(e){}
+  finally{
+    if(typeof url === 'string' && url.startsWith('blob:')){
+      try{ URL.revokeObjectURL(url); }catch(e){}
+    }
+  }
 }
 async function openBuffer(buf, titleHint, filePath, targetCfi, opts){
   if(state.loading){
@@ -3990,6 +4037,7 @@ async function openBuffer(buf, titleHint, filePath, targetCfi, opts){
     const book = isUrl ? ePub(opts.url) : ePub(buf);
     state.book = book;
     const initialTitle = (titleHint || '').trim() || 'Untitled';
+    Dbg.log('OPEN', 'start', { title: initialTitle, isUrl });
     cacheBookCover(book, initialTitle); // fire-and-forget cover extraction
     state.currentTitle = initialTitle;
     state.currentAuthor = '';
@@ -4019,6 +4067,8 @@ async function openBuffer(buf, titleHint, filePath, targetCfi, opts){
       });
     }catch(e){}
 
+    let initialDisplayDone = false;
+    let pendingMetadataCfi = null;
     book.loaded.metadata.then(meta => {
       // JSZip's OPF parse can outlive a quick switch: without the identity
       // check this callback clobbered the live book's title/posKey and filed
@@ -4057,7 +4107,11 @@ async function openBuffer(buf, titleHint, filePath, targetCfi, opts){
         if(!targetCfi && state.rendition){
           const fresh = StoreKV.get(newKey);
           if(fresh && typeof fresh === 'string' && fresh !== (state.currentCfi || '')){
-            try{ state.rendition.display(fresh).catch(()=>{}); }catch(e){}
+            if(!initialDisplayDone || state.settling){
+              pendingMetadataCfi = fresh;
+            }else{
+              try{ state.rendition.display(fresh).catch(()=>{}); }catch(e){}
+            }
           }
         }
         // Real title known: retry per-book typography under the right key.
@@ -4158,6 +4212,12 @@ async function openBuffer(buf, titleHint, filePath, targetCfi, opts){
       try{ await recreateRendition(); }catch(e){ console.warn('settle pass failed:', e); }
       finally { state.settling = false; }
     }
+    initialDisplayDone = true;
+    if(pendingMetadataCfi && state.book === book && state.rendition){
+      const jumpCfi = pendingMetadataCfi;
+      pendingMetadataCfi = null;
+      try{ await state.rendition.display(jumpCfi); }catch(e){}
+    }
 
     buildTOC(book);
     SearchIndex.prepare(book, getActiveTitle());
@@ -4183,6 +4243,7 @@ async function openBuffer(buf, titleHint, filePath, targetCfi, opts){
     poke();
   }catch(err){
     console.error(err);
+    try{ closeBook(); }catch(e){ state.book = null; state.rendition = null; }
     body.classList.remove('state-reading');
     body.classList.add('state-landing');
     updateLandingUI();
@@ -4192,16 +4253,18 @@ async function openBuffer(buf, titleHint, filePath, targetCfi, opts){
     state.loading=false;
     // Drain a queued open (see the loading guard above): the pending request
     // was parked instead of dropped, so run it now that the gate is free.
-    const pending = (window.__folioPendingQueue || []).shift() || null;
-    if(pending){
-      try{
-        if(pending.tauriPath) await openEpubPath(pending.tauriPath);
-        else if(pending.file) loadFile(pending.file);
-        else await openBuffer(pending.buf, pending.titleHint, pending.filePath, pending.targetCfi, pending.opts);
-      }
-      catch(e){ console.warn('queued open failed:', e); }
-    }
+    await drainPendingOpen();
   }
+}
+async function drainPendingOpen(){
+  const pending = (window.__folioPendingQueue || []).shift() || null;
+  if(!pending) return;
+  Dbg.log('OPEN', 'drain', { kind: pending.tauriPath ? 'path' : pending.file ? 'file' : 'buf' });
+  try{
+    if(pending.tauriPath) await openEpubPath(pending.tauriPath);
+    else if(pending.file) loadFile(pending.file, pending.optionalPath);
+    else if(pending.buf || pending.opts) await openBuffer(pending.buf, pending.titleHint, pending.filePath, pending.targetCfi, pending.opts);
+  }catch(e){ console.warn('queued open failed:', e); }
 }
 let seenHint=false;
 
@@ -4250,11 +4313,27 @@ async function applySpread(){
   }
 }
 
+function iframeEventToViewport(e, fallback){
+  if(!e || typeof e.clientX !== 'number' || typeof e.clientY !== 'number'){
+    return { x: fallback ? fallback.x : innerWidth / 2, y: fallback ? fallback.y : 120 };
+  }
+  let x = e.clientX, y = e.clientY;
+  try{
+    const win = e.view || (e.target && e.target.ownerDocument && e.target.ownerDocument.defaultView);
+    const frame = win && win.frameElement;
+    if(frame && win !== window && typeof frame.getBoundingClientRect === 'function'){
+      const r = frame.getBoundingClientRect();
+      x += r.left;
+      y += r.top;
+    }
+  }catch(_){}
+  return { x, y };
+}
 function loadFile(file, optionalPath){
   if(!file) return;
-  if(state.loading){
+  if(state.loading || openEpubPath._busy){
     // FIFO like every other entry point — dropping the file lost it.
-    (window.__folioPendingQueue = window.__folioPendingQueue || []).push({ file });
+    (window.__folioPendingQueue = window.__folioPendingQueue || []).push({ file, optionalPath });
     toast('Still opening a book — queued');
     return;
   }
@@ -4267,6 +4346,11 @@ function loadFile(file, optionalPath){
   const filePath = optionalPath || file.path || null;
   if(filePath && tauriInvoke()){
     openEpubPath(filePath);
+    return;
+  }
+  if(/\.(mobi|azw3?)$/i.test(file.name) || file.type === 'application/x-mobipocket-ebook'){
+    hideLoader();
+    toast('MOBI/AZW3 files require opening from the desktop app (file path unavailable)');
     return;
   }
   const fr=new FileReader();
@@ -4538,7 +4622,12 @@ function applyChapterBase(d, secUrl){
             }).join(', '));
             return;
           }
-          el.setAttribute(a, new URL(v, secUrl).href);
+          const absUrl = new URL(v, secUrl).href;
+          if(a === 'xlink:href' && el.hasAttributeNS && el.hasAttributeNS('http://www.w3.org/1999/xlink', 'href')){
+            el.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', absUrl);
+          }else{
+            el.setAttribute(a, absUrl);
+          }
         }catch(e){}
       }
     });
@@ -4876,7 +4965,7 @@ function onContent(contents){
           });
         }
       }catch(eAbs){}
-      const cleanHtml = '<!DOCTYPE html>' + sanitizeChapterHtml(d.documentElement.outerHTML);
+      const cleanHtml = sanitizeChapterDoc(d);
       // Key by the rendered section, not currentSpine: relocated() runs after
       // this hook, so the unkeyed write would file the new chapter under the
       // previous spine and feed the turn compositor the wrong adjacent page.
@@ -5152,7 +5241,8 @@ function wireContents(contents){
           let t = null;
           try{ t = d.getElementById(id) || (rawHref.length > 1 ? d.querySelector(rawHref) : null); }catch(_){}
           if(isNoteRef && t && t.textContent.trim()){
-            Footnotes.show(t, e.clientX || Highlights.lastPtr.x, e.clientY || Highlights.lastPtr.y);
+            const pt = iframeEventToViewport(e, Highlights.lastPtr);
+            Footnotes.show(t, pt.x, pt.y);
             return;
           }
           if(t){
@@ -5216,6 +5306,8 @@ function wireContents(contents){
 
 /* ---------------- bionic reading ---------------- */
 function bionifyDoc(doc){
+  if(!doc||!doc.body) return Promise.resolve();
+  const hadView = !!doc.defaultView;
   const walker=doc.createTreeWalker(doc.body,NodeFilter.SHOW_TEXT,{acceptNode(n){
     if(!n.nodeValue||!n.nodeValue.trim())return NodeFilter.FILTER_REJECT;
     const p=n.parentElement; if(!p)return NodeFilter.FILTER_REJECT;
@@ -5252,7 +5344,7 @@ function bionifyDoc(doc){
   return new Promise((done) => {
     let idx = syncCount;
     const step = () => {
-      if(!settings.bionic || !doc.body || doc.body.dataset.fioBionic !== '1' || !doc.defaultView){ done(); return; }
+      if(!settings.bionic || !doc.body || doc.body.dataset.fioBionic !== '1' || (hadView && !doc.defaultView)){ done(); return; }
       const end = Math.min(idx + 120, nodes.length);
       for(let i = idx; i < end; i++) processNode(nodes[i]);
       idx = end;
@@ -5273,6 +5365,14 @@ function debionify(doc){
 }
 function setBionic(on){
   settings.bionic=on; el('swBionic').checked=on; save();
+  if(typeof pageCache !== 'undefined'){
+    pageCache.cachedChapterHtml = null;
+    if(pageCache.chapterHtmls) pageCache.chapterHtmls.clear();
+    if(pageCache.warm){
+      for(const [, fr] of pageCache.warm){ try{ fr.remove(); }catch(_){} }
+      pageCache.warm.clear();
+    }
+  }
   eachContent(c=>{
     const d=c.document;
     if(on){ if(d.body.dataset.fioBionic!=='1'){ bionifyDoc(d); d.body.dataset.fioBionic='1'; } }
@@ -5501,7 +5601,14 @@ const LocEngine = {
       finally{
         this.genBusy = false;
         const w = this.wantTitle; this.wantTitle = null;
-        if(w) this.ensure(w);
+        if(w && state.book === book){
+          if(this.ready() && this.data && this.data.title !== w){
+            this.data = { ...this.data, title: w };
+            this.store(this.data);
+          }else if(!this.ready()){
+            this.ensure(w);
+          }
+        }
       }
     }, () => { this.genBusy = false; });
   },
@@ -5795,7 +5902,7 @@ function onRelocatedCold(loc, frac, chTitle, d){
   // shifted geometry. Even-total openings skip their last leaf in spread
   // mode (still reachable in single-page mode) — accepted trade-off.
   try{
-    const vLeaf = state.spreadOn && loc.start.index === 0 && d && d.total && d.total <= 2;
+    const vLeaf = !!(state.spreadOn && loc.start.index === 0 && (!d || !d.total || d.total <= 2));
     const vEl0 = el('viewer');
     if(vEl0) vEl0.classList.toggle('folio-first-leaf', vLeaf);
     Dbg.log('LEAF', 'gate', { want: vLeaf, idx: loc.start.index, total: d ? d.total : null, spread: !!state.spreadOn });
@@ -5814,13 +5921,21 @@ function onRelocatedCold(loc, frac, chTitle, d){
           // cache replay parity: re-serialize the mutated doc into the cache
           try{
             if(typeof pageCache !== 'undefined' && pageCache.setChapterHtml){
-              pageCache.setChapterHtml('<!DOCTYPE html>' + sanitizeChapterHtml(c.document.documentElement.outerHTML), 0);
+              pageCache.setChapterHtml(sanitizeChapterDoc(c.document), 0);
             }
           }catch(e2){}
         }
       });
     }
   }catch(e){}
+
+  // Feed 15-page sliding window cache BEFORE reading pageCache.getPage(0) for
+  // smart-resume :ctx / :fp so the saved snippet reflects the current page.
+  if(typeof pageCache !== 'undefined'){
+    const pIdx = (d && d.page) ? Math.max(0, d.page - 1) : 0;
+    const pTotal = (d && d.total) ? Math.max(1, d.total) : 1;
+    pageCache.update(loc.start.index, pIdx, pTotal, loc.start.cfi);
+  }
 
   // Feature 2: save context snippet for smart resume
   try{
@@ -5873,13 +5988,6 @@ function onRelocatedCold(loc, frac, chTitle, d){
   saveRecentBook(bTitle, bAuthor, Math.round(frac * 100), loc.start.cfi, state.currentFilePath, chLeft, chNext);
 
   updateLandingUI();
-
-  // Feed 15-page sliding window cache
-  if(typeof pageCache !== 'undefined'){
-    const pIdx = (d && d.page) ? Math.max(0, d.page - 1) : 0;
-    const pTotal = (d && d.total) ? Math.max(1, d.total) : 1;
-    pageCache.update(loc.start.index, pIdx, pTotal, loc.start.cfi);
-  }
 
   // Feature 4: one-shot fingerprint nudge after a session restore
   if(_fpPending){
@@ -7082,57 +7190,74 @@ function updateChapterNav(){
   }
   layoutChNavPills();
 }
-/* Keep the chapter pills on the desk: their clickable label is clamped to
-   the margin between the screen edge and the book page. If the window is
-   resized down so the chapter button and page-flip button start coming closer
-   or overlap (gap < 20px), hide the chapter button so page clicks never jump. */
+/* Position chapter buttons exactly one icon width outside the page-flip
+   buttons; if the desk margin is too narrow for that gap + the chapter
+   button, hide the chapter button so they never crowd or overlap. */
 function layoutChNavPills(){
   if(document.body.classList.contains('state-landing')) return;
   const L = el('chNavLeft'), R = el('chNavRight');
   if(!L || !R) return;
   const v = el('viewer');
   const vr = (v && v.getBoundingClientRect) ? v.getBoundingClientRect() : null;
-  const deskL = (vr && vr.width > 0) ? Math.floor(vr.left) - 12 : 176;
-  const deskR = (vr && vr.width > 0) ? Math.floor(window.innerWidth - vr.right) - 12 : 176;
-
   const stage = el('stage');
+  const sr = (stage && stage.getBoundingClientRect) ? stage.getBoundingClientRect() : { left: 0, right: window.innerWidth };
+  const deskL = (vr && vr.width > 0) ? Math.floor(vr.left - sr.left) - 12 : 176;
+  const deskR = (vr && vr.width > 0) ? Math.floor(sr.right - vr.right) - 12 : 176;
+
   const arrowsActive = stage ? !stage.classList.contains('no-arrows') : true;
   const bp = el('btnPrev'), bn = el('btnNext');
 
-  const calcGap = (pageBtn, label, side) => {
-    if(pageBtn && label){
-      try {
-        const pr = pageBtn.getBoundingClientRect();
-        const lr = label.getBoundingClientRect();
-        if(pr.width > 0 && lr.width > 0){
-          return side === 'left' ? (pr.left - lr.right) : (lr.left - pr.right);
-        }
-      }catch(e){}
-    }
-    if(vr && vr.width > 0){
-      if(side === 'left'){
-        const colL = Math.max(0, vr.left - 16);
-        const bpLeft = 16 + (colL - 46) / 2;
-        return bpLeft - 58;
-      } else {
-        const colR = Math.max(0, (window.innerWidth - 16) - vr.right);
-        const bnRight = vr.right + (colR + 46) / 2;
-        return (window.innerWidth - 58) - bnRight;
-      }
-    }
-    return Infinity;
-  };
-
-  const MIN_BTN_GAP = 20; // Safe clearance (px) between page flip and chapter buttons
+  const EDGE_MIN = 8;
   const setPill = (panel, desk, pageBtn, side) => {
     if(!panel) return;
     const label = panel.querySelector('.ch-nav-label');
     if(!label) return;
-    // When page flip arrows are visible on the desk, require safe clearance so the
-    // two buttons never crowd or overlap. If page arrows are inactive, desk space alone rules.
-    const gap = arrowsActive ? calcGap(pageBtn, label, side) : Infinity;
-    const fit = typeof desk === 'number' && !isNaN(desk) && desk >= 40 && (gap >= MIN_BTN_GAP);
+    const cw = (label.getBoundingClientRect && label.getBoundingClientRect().width) || 46;
+    if(!arrowsActive){
+      // Page arrows are hidden (#stage.no-arrows): show chapter buttons only
+      // when there is enough desk margin (desk >= 64) to clear the edge stacks.
+      panel.style.left = '';
+      panel.style.right = '';
+      panel.style.top = (vr && vr.height > 0) ? Math.round((vr.top - sr.top) + vr.height / 2) + 'px' : '';
+      const fit = typeof desk === 'number' && !isNaN(desk) && desk >= 64;
+      panel.classList.toggle('no-desk', !fit);
+      return;
+    }
+    let btnEdge = null;
+    let btnCenterY = null;
+    if(pageBtn){
+      try {
+        const pr = pageBtn.getBoundingClientRect();
+        if(pr.width > 0){
+          btnEdge = side === 'left' ? (pr.left - sr.left) : (sr.right - pr.right);
+          btnCenterY = (pr.top - sr.top) + pr.height / 2;
+        }
+      }catch(e){}
+    }
+    if(btnEdge === null && vr && vr.width > 0){
+      const col = side === 'left'
+        ? Math.max(0, (vr.left - sr.left) - 16)
+        : Math.max(0, (sr.right - vr.right) - 16);
+      btnEdge = 16 + (col - cw) / 2;
+      btnCenterY = (vr.top - sr.top) + vr.height / 2;
+    }
+    const desiredOffset = (btnEdge !== null) ? Math.round(btnEdge - cw - cw) : EDGE_MIN;
+    const fit = typeof desk === 'number' && !isNaN(desk) && desk >= 40 && desiredOffset >= EDGE_MIN;
     panel.classList.toggle('no-desk', !fit);
+    if(fit){
+      if(btnCenterY !== null) panel.style.top = Math.round(btnCenterY) + 'px';
+      if(side === 'left'){
+        panel.style.left = desiredOffset + 'px';
+        panel.style.right = 'auto';
+      } else {
+        panel.style.right = desiredOffset + 'px';
+        panel.style.left = 'auto';
+      }
+    } else {
+      panel.style.left = '';
+      panel.style.right = '';
+      panel.style.top = '';
+    }
     if(label.classList.contains('ch-arrow')){
       if(label.style.width) label.style.width = '';
     } else {
@@ -7454,8 +7579,9 @@ const Highlights = {
     const h = this.all().find(x => x.id === id);
     const p = el('hlPop');
     if(!h || !p) return;
-    const x = (e && e.clientX) || this.lastPtr.x;
-    const y = (e && e.clientY) || this.lastPtr.y;
+    const pt = iframeEventToViewport(e, this.lastPtr);
+    const x = pt.x;
+    const y = pt.y;
 
     // Capture the unsaved note BEFORE the rebuild — the textarea is the
     // only place an in-progress note lives.
@@ -7714,10 +7840,26 @@ async function doSearch(query){
     metaEl.textContent = `Searching for "${q}"…`;
   }
 
-  // 2. Scan cached chapter texts for hit chapters (no spine loading here).
   const esc = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const re = new RegExp(esc, 'gi');
-  const chapters = (idx && idx.chapters) || [];
+  let chapters = (idx && idx.chapters) || null;
+  if(!chapters){
+    // Fallback: live single-pass scan over spine items when index build was unavailable.
+    chapters = [];
+    const items = (book.spine && book.spine.spineItems) || [];
+    for(let i = 0; i < items.length; i++){
+      if(searchToken !== myToken) return;
+      let txt = '';
+      try{
+        const item = items[i];
+        const secDoc = await item.load(book.load.bind(book));
+        txt = (secDoc && secDoc.body && (secDoc.body.textContent || '')) || '';
+        try{ item.unload(); }catch(_){}
+      }catch(_){}
+      chapters.push({ index: i, href: items[i] ? items[i].href : '', text: txt });
+    }
+    if(searchToken !== myToken) return;
+  }
   const hitIdx = [];
   for(let i = 0; i < chapters.length && matches.length < maxMatches; i++){
     if(searchToken !== myToken) return;
@@ -8185,7 +8327,7 @@ class PageCacheManager {
                 }
               }catch(ePreloadInline){}
               if (state.book !== ownerBook) return;
-              const cleanHtml = '<!DOCTYPE html>' + sanitizeChapterHtml(sectionDoc.documentElement.outerHTML);
+              const cleanHtml = sanitizeChapterDoc(sectionDoc);
               this.chapterHtmls.set(spineIndex, cleanHtml);
               // Feature 6: pre-render the neighbor chapter off-screen — fonts,
               // CSS and column layout warm before the reader ever crosses.
@@ -8299,10 +8441,10 @@ function snapshotPage(){
   const relLeft = fRect.left - vRect.left;
   const relTop = fRect.top - vRect.top;
 
-  let html = pageCache.getChapterHtml();
+  let html = pageCache.getChapterHtml(pageCache.currentSpine);
   if(!html){
-    try{ html = '<!DOCTYPE html>' + sanitizeChapterHtml(doc.documentElement.outerHTML); }catch(e){ return null; }
-    pageCache.setChapterHtml(html);
+    try{ html = sanitizeChapterDoc(doc); }catch(e){ return null; }
+    pageCache.setChapterHtml(html, pageCache.currentSpine);
   }
 
   // Live pagination recipe: epub.js writes the column layout inline on
@@ -10832,8 +10974,10 @@ const TTS = {
         const blob = new Blob([wav], { type: 'audio/wav' });
         const url = URL.createObjectURL(blob);
         const aud = new Audio(url);
-        aud.onended = () => URL.revokeObjectURL(url);
-        await aud.play();
+        const revokePreviewUrl = () => { try{ URL.revokeObjectURL(url); }catch(e){} };
+        aud.onended = revokePreviewUrl;
+        aud.onerror = revokePreviewUrl;
+        try{ await aud.play(); }catch(e){ revokePreviewUrl(); throw e; }
         return;
       }
       if('speechSynthesis' in window){
@@ -11355,6 +11499,7 @@ const TTS = {
           if(buf && buf.byteLength > 0){
             const started = await this.playWav(buf, gu, g.end + 1, g);
             if(started){ this.pumpPrefetch(gu); return; }
+            if(this.gen !== gu || this.stopped || !this.active || this.paused){ return; }
             this._pageEngine = 'system';
             this.tt('ENGINE_FALLBACK', { reason: 'hard-failure: wav decode failed on chunk ' + gi });
             toast('Audio decode failed — system voice for the rest of this page');
@@ -13294,8 +13439,11 @@ async function jumpToTocIndex(idx){
   let tgtSec = null;
   if(!frag && state.book && state.book.spine){
     try{
-      const baseName = base.split('/').pop();
-      tgtSec = state.book.spine.spineItems.find(s => String(s.href || '').split('/').pop().split('#')[0] === baseName) || null;
+      tgtSec = (typeof state.book.spine.get === 'function' && state.book.spine.get(base)) || null;
+      if(!tgtSec){
+        const baseName = base.split('/').pop();
+        tgtSec = state.book.spine.spineItems.find(s => String(s.href || '').split('/').pop().split('#')[0] === baseName) || null;
+      }
     }catch(e){}
   }
   const curIdx = (() => { try{ const l = state.rendition.currentLocation(); return l && l.start ? l.start.index : -1; }catch(e){ return -1; } })();
@@ -14228,8 +14376,7 @@ async function openEpubPath(path){
   }finally{
     openEpubPath._busy = false;
     if(!handedToOpenBuffer && !state.loading && window.__folioPendingQueue && window.__folioPendingQueue.length){
-      const next = window.__folioPendingQueue.shift();
-      if(next && next.tauriPath) openEpubPath(next.tauriPath);
+      drainPendingOpen();
     }
   }
 }

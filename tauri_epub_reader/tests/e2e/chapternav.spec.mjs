@@ -346,3 +346,36 @@ test('CN6 duplicate-href TOC entries resolve to the chapter and Next crosses the
   await page.locator('#chLabelNext').click();
   await page.waitForFunction(() => chNavIdx === 3, null, { timeout: 12000 });
 });
+
+test('CN7 chapter buttons sit exactly one icon width outside page buttons when wide and hide when tight', async ({ page }) => {
+  await openMultiAnchorBook(page);
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.evaluate(() => { settings.widthAuto = false; settings.widthSpread = 720; save(); relayout(); });
+  await page.waitForFunction(() => !document.getElementById('chNavLeft').classList.contains('no-desk') && !document.getElementById('chNavRight').classList.contains('no-desk'), null, { timeout: 9000 });
+  await page.waitForTimeout(250);
+
+  const wide = await page.evaluate(() => {
+    const bp = document.getElementById('btnPrev').getBoundingClientRect();
+    const bn = document.getElementById('btnNext').getBoundingClientRect();
+    const cp = document.getElementById('chLabelPrev').getBoundingClientRect();
+    const cn = document.getElementById('chLabelNext').getBoundingClientRect();
+    return {
+      cw: cp.width,
+      leftGap: bp.left - cp.right,
+      rightGap: cn.left - bn.right,
+      leftDy: Math.abs((cp.top + cp.height / 2) - (bp.top + bp.height / 2)),
+      rightDy: Math.abs((cn.top + cn.height / 2) - (bn.top + bn.height / 2)),
+    };
+  });
+  expect(wide.leftGap).toBeGreaterThanOrEqual(wide.cw - 2);
+  expect(wide.leftGap).toBeLessThanOrEqual(wide.cw + 2);
+  expect(wide.rightGap).toBeGreaterThanOrEqual(wide.cw - 2);
+  expect(wide.rightGap).toBeLessThanOrEqual(wide.cw + 2);
+  expect(wide.leftDy).toBeLessThanOrEqual(1.5);
+  expect(wide.rightDy).toBeLessThanOrEqual(1.5);
+
+  // Too narrow for page + chapter buttons: chapter buttons stay hidden
+  await page.evaluate(() => { settings.spread = 'auto'; settings.widthSpread = 720; save(); relayout(); });
+  await page.setViewportSize({ width: 920, height: 900 });
+  await page.waitForFunction(() => document.getElementById('chNavLeft').classList.contains('no-desk') && document.getElementById('chNavRight').classList.contains('no-desk'), null, { timeout: 9000 });
+});

@@ -18,7 +18,7 @@
         "fullscreen": false,
         "center": true,
         "dragDropEnabled": true,
-        "additionalBrowserArgs": "--enable-features=msWebView2EnableSharedArrayBuffer --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
+        "additionalBrowserArgs": "--enable-features=msWebView2EnableSharedArrayBuffer --disable-features=msWebOOUI,msPdfOOUI"
       }
     ],
     "security": {

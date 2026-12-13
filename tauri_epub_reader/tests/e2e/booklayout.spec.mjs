@@ -1,3 +1,4 @@
+/* global onRelocatedCold */
 // Book layout & physical dressing (BL-*): spread proportions and margins,
 // the paper-edge sheen layers, the spine-valley sheen, and the drawer
 // desk-shift (stage yields toward the free side without EPUB reflow).
@@ -414,4 +415,76 @@ test('DCL2 absolute-positioned publisher drop caps are neutralized too', async (
   expect(r.marked, 'absolute-positioned drop letter detected').toBe(true);
   expect(r.pos, 'span neutralized to static inline').toBe('static');
   expect(parseFloat(r.letterFs), 'app drop cap renders oversized (publisher 290% gone)').toBeGreaterThan(parseFloat(r.paraFs) * 2);
+});
+
+test('BL11 image-only cover renders on right page with transparent left desk and survives zero-total relocation', async ({ page }) => {
+  await fresh(page);
+  // Pre-warm buildCSS while viewer is hidden/unopened (simulating landing resize/settings)
+  await page.evaluate(() => { buildCSS(); });
+  const png1x1 = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAEklEQVR4nGP8z4APMOGVHbHSAEEsAR32W5Y1AAAAAElFTkSuQmCC',
+    'base64'
+  );
+  const files = [
+    ['mimetype', 'application/epub+zip'],
+    ['META-INF/container.xml',
+      '<?xml version="1.0" encoding="utf-8"?>\n' +
+      '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">\n' +
+      '<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>\n' +
+      '</container>'],
+    ['OEBPS/cover.png', png1x1],
+    ['OEBPS/cover.xhtml',
+      '<?xml version="1.0" encoding="utf-8"?>\n' +
+      '<!DOCTYPE html>\n' +
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Cover</title></head>\n' +
+      '<body><div><img src="cover.png" alt="Cover"/></div></body></html>'],
+    ['OEBPS/ch1.xhtml',
+      '<?xml version="1.0" encoding="utf-8"?>\n' +
+      '<!DOCTYPE html>\n' +
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch1</title></head>\n' +
+      '<body><h1>Chapter 1</h1><p>Body text.</p></body></html>'],
+    ['OEBPS/content.opf',
+      '<?xml version="1.0" encoding="utf-8"?>\n' +
+      '<package xmlns="http://www.idpf.org/opf" version="3.0" unique-identifier="bid">\n' +
+      '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">\n' +
+      '<dc:identifier id="bid">urn:folio:test:bl11</dc:identifier>\n' +
+      '<dc:title>Cover Right Test</dc:title><dc:language>en</dc:language>\n' +
+      '</metadata>\n' +
+      '<manifest><item id="c0" href="cover.xhtml" media-type="application/xhtml+xml"/>' +
+      '<item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>' +
+      '<item id="img0" href="cover.png" media-type="image/png"/></manifest>\n' +
+      '<spine><itemref idref="c0"/><itemref idref="c1"/></spine>\n</package>'],
+  ];
+  const buf = Buffer.from(zipStore(files));
+  await page.setInputFiles('#file', { name: 'bl11.epub', mimeType: 'application/epub+zip', buffer: buf });
+  await page.waitForFunction(() => document.body.classList.contains('state-reading'), null, { timeout: 15000 });
+  await page.waitForTimeout(1000);
+
+  const r = await page.evaluate(() => {
+    // Also verify a transient total=0 relocation does not strip folio-first-leaf
+    const loc = state.rendition.currentLocation();
+    onRelocatedCold(loc, 0, 'Cover', { page: 1, total: 0 });
+    const v = document.getElementById('viewer');
+    const vr = v.getBoundingClientRect();
+    const f = v.querySelector('iframe');
+    const d = f.contentDocument;
+    const img = d.querySelector('img');
+    const ir = img.getBoundingClientRect();
+    const pcs = d.getElementById('folio-pcs');
+    return {
+      vw: vr.width,
+      imgLeftInIframe: ir.left,
+      vLeaf: v.classList.contains('folio-first-leaf'),
+      htmlLeaf: d.documentElement.classList.contains('folio-first-leaf'),
+      vBg: getComputedStyle(v).backgroundColor,
+      htmlBgImg: getComputedStyle(d.documentElement).backgroundImage,
+      pcsDisplay: pcs ? getComputedStyle(pcs).display : 'none',
+    };
+  });
+  expect(r.vLeaf, 'viewer keeps folio-first-leaf').toBe(true);
+  expect(r.htmlLeaf, 'cover html keeps folio-first-leaf').toBe(true);
+  expect(r.vBg, 'viewer background transparent for left desk').toBe('rgba(0, 0, 0, 0)');
+  expect(r.htmlBgImg, 'html blocks canvas propagation').not.toBe('none');
+  expect(r.imgLeftInIframe, 'cover image sits on the right-hand page').toBeGreaterThanOrEqual(r.vw / 2 - 2);
+  expect(r.pcsDisplay, 'page corner ornaments hidden on image-only cover').toBe('none');
 });
