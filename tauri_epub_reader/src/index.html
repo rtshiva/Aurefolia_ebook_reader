@@ -174,6 +174,7 @@ body.state-landing #posPill{display:none}
 #stage.desk-shift{transform:translateX(var(--stage-shift-x,0px))}
 body.book-opening #stage{opacity:0!important;visibility:hidden!important;transition:none!important}
 body.book-reveal #stage{transition:none!important}
+body.book-reveal #wrap{animation:none!important}
 #wrap{grid-column:2;grid-row:1;height:100%;position:relative;animation:pagein .5s cubic-bezier(.22,.7,.25,1)}
 /* desk contact shadow: a soft ellipse grounding the book in both page modes */
 #wrap::before{content:'';position:absolute;left:-8%;right:-8%;bottom:-30px;height:36px;z-index:-2;pointer-events:none;opacity:0;
@@ -6612,10 +6613,10 @@ function forgetRecentBook(title){
   renderRecentShelf();
   toast('Removed "' + title + '" from reading history');
 }
-// Cinematic open: the history card's cover art zooms over ~1.7s to match
-// the exact right page of the two-page layout (or single page), then flips
-// open over ~1.3s (3000ms total). The open book stays hidden (book-opening)
-// until the cover animation finishes.
+// Cinematic open: a single 3D book wrapper (blank page underneath + swinging
+// cover leaf) zooms from the recent card to the right page, swings the cover
+// open (-180deg) to expose the blank pages already inside, then fades out
+// to reveal the book's rendered content underneath.
 function flyCoverToReader(fromEl){
   return new Promise(resolve => {
     try{
@@ -6647,19 +6648,43 @@ function flyCoverToReader(fromEl){
       const pageW = sp ? (fullW / 2) : fullW;
       const pageLeft = sp ? (fullLeft + fullW / 2) : fullLeft;
 
-      const ghost = document.createElement('div');
-      ghost.style.cssText = `position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;` +
-        `z-index:96;border-radius:6px;overflow:hidden;pointer-events:none;background:var(--page);` +
-        `box-shadow:0 22px 60px -12px rgba(var(--shadow-rgb),.52);transform-origin:left top;`;
+      // Single book wrapper scaled from card rect -> right-page rect
+      const bookWrap = document.createElement('div');
+      bookWrap.style.cssText = `position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;` +
+        `z-index:96;pointer-events:none;transform-origin:left top;` +
+        `transform-style:preserve-3d;-webkit-transform-style:preserve-3d;`;
+
+      // Blank right page permanently seated behind the cover from frame 0
+      const underPage = document.createElement('div');
+      underPage.style.cssText = 'position:absolute;inset:0;border-radius:2px;background:var(--page);' +
+        'box-shadow:0 22px 60px -12px rgba(var(--shadow-rgb),.45),inset 12px 0 24px -12px rgba(var(--shadow-rgb),.18);';
+      bookWrap.appendChild(underPage);
+
+      // Swinging cover leaf (front = cover art, back = blank inside left page)
+      const coverLeaf = document.createElement('div');
+      coverLeaf.style.cssText = 'position:absolute;inset:0;transform-origin:left center;' +
+        'transform-style:preserve-3d;-webkit-transform-style:preserve-3d;';
+
+      const front = document.createElement('div');
+      front.style.cssText = 'position:absolute;inset:0;border-radius:6px;overflow:hidden;background:var(--page);' +
+        'backface-visibility:hidden;-webkit-backface-visibility:hidden;';
       const img = fromEl.querySelector('img');
       if(img){
         const c = img.cloneNode();
         c.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block;';
-        ghost.appendChild(c);
+        front.appendChild(c);
       } else {
-        ghost.appendChild(fromEl.cloneNode(true));
+        front.appendChild(fromEl.cloneNode(true));
       }
-      document.body.appendChild(ghost);
+      coverLeaf.appendChild(front);
+
+      const back = document.createElement('div');
+      back.style.cssText = 'position:absolute;inset:0;border-radius:2px;background:var(--page);' +
+        'box-shadow:inset -10px 0 22px -10px rgba(var(--shadow-rgb),.18);' +
+        'transform:rotateY(180deg);backface-visibility:hidden;-webkit-backface-visibility:hidden;';
+      coverLeaf.appendChild(back);
+      bookWrap.appendChild(coverLeaf);
+      document.body.appendChild(bookWrap);
 
       const dx = pageLeft - r.left;
       const dy = pageTop - r.top;
@@ -6667,37 +6692,61 @@ function flyCoverToReader(fromEl){
       const sy = pageH / r.height;
       const placed = `translate(${dx.toFixed(1)}px,${dy.toFixed(1)}px) scale(${sx.toFixed(3)},${sy.toFixed(3)})`;
 
-      const anim = ghost.animate([
-        { transform: 'perspective(1800px) translate(0,0) scale(1,1) rotateY(0deg)', opacity: 1 },
-        { transform: `perspective(1800px) ${placed} rotateY(0deg)`, opacity: 1, offset: 0.58 },
-        { transform: `perspective(1800px) ${placed} rotateY(-68deg)`, opacity: 0.95, offset: 0.84 },
-        { transform: `perspective(1800px) ${placed} rotateY(-96deg)`, opacity: 0.75, offset: 0.93 },
-        { transform: `perspective(1800px) ${placed} rotateY(-108deg)`, opacity: 0 }
-      ], { duration: 3000, easing: 'cubic-bezier(.22,.7,.25,1)', fill: 'forwards' });
+      const wrapAnim = bookWrap.animate([
+        { transform: 'translate(0,0) scale(1,1)' },
+        { transform: placed, offset: 0.56 },
+        { transform: placed }
+      ], { duration: 2550, easing: 'cubic-bezier(.22,.7,.25,1)', fill: 'forwards' });
+
+      const leafAnim = coverLeaf.animate([
+        { transform: 'perspective(1800px) rotateY(0deg)' },
+        { transform: 'perspective(1800px) rotateY(0deg)', offset: 0.56 },
+        { transform: 'perspective(1800px) rotateY(-90deg)', offset: 0.78 },
+        { transform: 'perspective(1800px) rotateY(-180deg)' }
+      ], { duration: 2550, easing: 'cubic-bezier(.22,.7,.25,1)', fill: 'forwards' });
+
       let done = false;
-      const fin = () => {
+      const startRevealFade = () => {
         if(done) return;
+        if(state.loading){
+          window.__folioOnBookReady = startRevealFade;
+          return;
+        }
         done = true;
         window.__folioOnBookReady = null;
+        // 1. Reveal #stage at opacity:1 underneath the still-opaque blank pages
+        //    and wait one paint frame so the book's content is on-screen first.
         const st = el('stage');
         body.classList.add('book-reveal');
         body.classList.remove('book-opening');
         if(st) void st.offsetWidth;
-        ghost.remove();
-        requestAnimationFrame(() => body.classList.remove('book-reveal'));
-        resolve();
+        requestAnimationFrame(() => {
+          body.classList.remove('book-reveal');
+          // 2. Now fade the blank pages out smoothly over 450ms (~3000ms total).
+          const fade = bookWrap.animate([
+            { opacity: 1 },
+            { opacity: 0 }
+          ], { duration: 450, easing: 'ease-out', fill: 'forwards' });
+          let cleaned = false;
+          const cleanup = () => { if(!cleaned){ cleaned = true; bookWrap.remove(); resolve(); } };
+          if(fade && fade.finished && typeof fade.finished.then === 'function'){
+            fade.finished.then(cleanup, cleanup);
+          } else if(fade && fade.onfinish !== undefined){
+            fade.onfinish = cleanup;
+          } else {
+            cleanup();
+          }
+        });
       };
-      const onAnimDone = () => {
-        if(!state.loading) fin();
-        else window.__folioOnBookReady = fin;
-      };
-      if(anim && anim.finished && typeof anim.finished.then === 'function'){
-        anim.finished.then(onAnimDone, onAnimDone);
-      } else if(anim && anim.onfinish !== undefined){
-        anim.onfinish = onAnimDone;
+
+      if(wrapAnim && wrapAnim.finished && typeof wrapAnim.finished.then === 'function'){
+        wrapAnim.finished.then(startRevealFade, startRevealFade);
+      } else if(wrapAnim && wrapAnim.onfinish !== undefined){
+        wrapAnim.onfinish = startRevealFade;
       } else {
-        onAnimDone();
+        startRevealFade();
       }
+      void leafAnim;
     }catch(e){
       body.classList.remove('book-opening');
       resolve();
