@@ -834,20 +834,18 @@ body,#landing,#loader{
 }
 /* curved paper-bend shading wash over the turning sheet approaching the fold */
 .pt-sheet-wash{
-  position:absolute;top:0;bottom:0;width:160px;z-index:7;pointer-events:none;
+  position:absolute;top:0;bottom:0;width:140px;z-index:7;pointer-events:none;
   opacity:0;will-change:transform,opacity;
   background:linear-gradient(to right,
     rgba(var(--shadow-rgb),0) 0%,
-    rgba(var(--shadow-rgb),.07) 42%,
-    rgba(255,255,255,.16) 76%,
-    rgba(var(--shadow-rgb),.12) 100%);
+    rgba(var(--shadow-rgb),.04) 55%,
+    rgba(var(--shadow-rgb),.10) 100%);
 }
 .pt-sheet-wash.dir-bwd{
   background:linear-gradient(to left,
     rgba(var(--shadow-rgb),0) 0%,
-    rgba(var(--shadow-rgb),.07) 42%,
-    rgba(255,255,255,.16) 76%,
-    rgba(var(--shadow-rgb),.12) 100%);
+    rgba(var(--shadow-rgb),.04) 55%,
+    rgba(var(--shadow-rgb),.10) 100%);
 }
 /* paper grain wash over compositor leaves: shared tile, multiply blend */
 .pt-grain{position:absolute;inset:0;pointer-events:none;background-image:var(--grain);
@@ -8989,7 +8987,7 @@ class PageTurnCompositor {
         // 4. Ambient shadow on revealed underneath page
         const ambShadow = document.createElement('div');
         ambShadow.className = 'pt-ambient-shadow';
-        ambShadow.style.cssText = `left:0;top:0;width:260px;height:${VH}px;background:linear-gradient(to right, rgba(var(--shadow-rgb),0.46) 0%, rgba(var(--shadow-rgb),0.26) 18%, rgba(var(--shadow-rgb),0.09) 48%, rgba(var(--shadow-rgb),0) 100%);opacity:0;`;
+        ambShadow.style.cssText = `left:0;top:0;width:260px;height:${VH}px;transform-origin:left center;background:linear-gradient(to right, rgba(var(--shadow-rgb),0.46) 0%, rgba(var(--shadow-rgb),0.26) 18%, rgba(var(--shadow-rgb),0.09) 48%, rgba(var(--shadow-rgb),0) 100%);opacity:0;`;
         root.appendChild(ambShadow);
         this.ambientShadow = ambShadow;
 
@@ -9054,7 +9052,7 @@ class PageTurnCompositor {
         // 4. Ambient shadow on revealed underneath page
         const ambShadow = document.createElement('div');
         ambShadow.className = 'pt-ambient-shadow';
-        ambShadow.style.cssText = `left:0;top:0;width:260px;height:${VH}px;background:linear-gradient(to left, rgba(var(--shadow-rgb),0.46) 0%, rgba(var(--shadow-rgb),0.26) 18%, rgba(var(--shadow-rgb),0.09) 48%, rgba(var(--shadow-rgb),0) 100%);opacity:0;`;
+        ambShadow.style.cssText = `left:0;top:0;width:260px;height:${VH}px;transform-origin:right center;background:linear-gradient(to left, rgba(var(--shadow-rgb),0.46) 0%, rgba(var(--shadow-rgb),0.26) 18%, rgba(var(--shadow-rgb),0.09) 48%, rgba(var(--shadow-rgb),0) 100%);opacity:0;`;
         root.appendChild(ambShadow);
         this.ambientShadow = ambShadow;
 
@@ -9103,7 +9101,7 @@ class PageTurnCompositor {
       const ambGrad = dir > 0
         ? 'linear-gradient(to right, rgba(var(--shadow-rgb),0.46) 0%, rgba(var(--shadow-rgb),0.26) 18%, rgba(var(--shadow-rgb),0.09) 48%, rgba(var(--shadow-rgb),0) 100%)'
         : 'linear-gradient(to left, rgba(var(--shadow-rgb),0.46) 0%, rgba(var(--shadow-rgb),0.26) 18%, rgba(var(--shadow-rgb),0.09) 48%, rgba(var(--shadow-rgb),0) 100%)';
-      ambShadow.style.cssText = `left:0;top:0;width:260px;height:${VH}px;background:${ambGrad};opacity:0;`;
+      ambShadow.style.cssText = `left:0;top:0;width:260px;height:${VH}px;transform-origin:${dir > 0 ? 'left' : 'right'} center;background:${ambGrad};opacity:0;`;
       root.appendChild(ambShadow);
       this.ambientShadow = ambShadow;
 
@@ -9346,7 +9344,7 @@ class PageTurnCompositor {
     if(this.sheetWash){
       const onRight = dir > 0 ? (pc >= 0.5) : (pc < 0.5);
       this.sheetWash.classList.toggle('dir-bwd', onRight);
-      this.sheetWash.style.transform = `translateX(${onRight ? fx : (fx - 160)}px)`;
+      this.sheetWash.style.transform = `translateX(${onRight ? fx : (fx - 140)}px)`;
       this.sheetWash.style.opacity =
         (!premium || (pc >= 0.5 && this.isBoundary)) ? '0' : (0.9 * C).toFixed(3);
     }
@@ -9438,7 +9436,7 @@ class PageTurnCompositor {
     if(this.sheetWash) {
       const onRight = dir < 0;
       this.sheetWash.classList.toggle('dir-bwd', onRight);
-      this.sheetWash.style.transform = `translateX(${Math.round(onRight ? (bx + fx) : (bx + fx - 160))}px)`;
+      this.sheetWash.style.transform = `translateX(${Math.round(onRight ? (bx + fx) : (bx + fx - 140))}px)`;
       this.sheetWash.style.opacity = premium ? (0.9 * C).toFixed(3) : '0';
     }
 
