@@ -118,3 +118,46 @@ test('SH3 clicking recent cover zooms to single-page size and flips open', async
     return document.body.classList.contains('state-reading') && !document.body.classList.contains('book-opening') && !state.loading && !g;
   }, null, { timeout: 12000 });
 });
+
+test('SH4 bookshelf ledge, close-book flip, chapter gleam, and backup restore work cleanly', async ({ page }) => {
+  await fresh(page);
+  await openDemo(page);
+  await page.waitForFunction(() => !state.loading && !!state.rendition, null, { timeout: 12000 });
+
+  // Chapter-cross flash triggers gilt edge gleam (#wrap.ch-gleam)
+  await page.evaluate(() => window.showChFlash('Chapter II'));
+  expect(await page.evaluate(() => document.getElementById('wrap').classList.contains('ch-gleam'))).toBe(true);
+
+  // Add a highlight + setting change, then test backup/restore round-trip
+  await page.evaluate(() => {
+    Highlights.add('epubcfi(/6/6!/4/2/1:0)', 'blue', 'Backup test passage');
+    settings.size = 22;
+    save();
+  });
+  const backupJson = await page.evaluate(() => {
+    const kv = {};
+    for (const [k, v] of StoreKV.mem.entries()) {
+      if (typeof k === 'string' && !k.startsWith('folio-locs:') && !k.startsWith('thumb:')) kv[k] = v;
+    }
+    return JSON.stringify({ version: 1, settings, kv });
+  });
+
+  // Wipe highlight + reset size, then restore from JSON
+  await page.evaluate((raw) => {
+    StoreKV.set('highlights', []);
+    settings.size = 19.5;
+    save();
+    window.restoreBackupJson(raw);
+  }, backupJson);
+  const restored = await page.evaluate(() => ({
+    size: settings.size,
+    hlCount: Highlights.all().length,
+  }));
+  expect(restored.size).toBe(22);
+  expect(restored.hlCount).toBe(1);
+
+  // Returning Home triggers close-book animation and reveals the shelf ledge
+  await page.click('#btnHome');
+  await page.waitForFunction(() => !document.body.classList.contains('state-reading'), null, { timeout: 5000 });
+  await expect(page.locator('#recentShelf .recent-shelf-ledge')).toBeVisible();
+});

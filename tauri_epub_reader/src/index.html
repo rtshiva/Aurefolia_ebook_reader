@@ -266,6 +266,15 @@ body.page-orn .folio-vine{display:block}
   padding:8px 20px;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.12);
   transition:opacity 300ms ease,visibility 300ms;}
 .ch-flash.hide{opacity:0;visibility:hidden;}
+@keyframes chgleam{
+  0%{opacity:0;transform:translateY(18%) scaleY(.4)}
+  35%{opacity:.85;transform:translateY(0%) scaleY(1)}
+  100%{opacity:0;transform:translateY(-18%) scaleY(.5)}
+}
+#wrap.ch-gleam::after{content:'';position:absolute;top:6%;bottom:6%;right:-3px;width:4px;z-index:24;
+  pointer-events:none;border-radius:4px;
+  background:linear-gradient(180deg,transparent,var(--stand-hi,rgba(255,244,200,.85)) 50%,transparent);
+  animation:chgleam .7s cubic-bezier(.22,.7,.25,1) forwards;}
 
 /* ---------- desk dimming on idle (F6) ---------- */
 #deskDim{position:fixed;inset:0;z-index:0;background:rgba(0,0,0,0);pointer-events:none;
@@ -618,18 +627,22 @@ body.search-open #searchDrawer{transform:translateX(0);visibility:visible;}
 .search-res-snip mark{background:var(--sel);color:inherit;border-radius:2px;padding:0 2px;}
 
 /* ---------- recent shelf on landing ---------- */
-.recent-shelf{margin-top:28px;width:100%;max-width:860px;}
+.recent-shelf{margin-top:28px;width:100%;max-width:860px;position:relative;}
 .recent-title{font:600 11.5px var(--sans);letter-spacing:.15em;text-transform:uppercase;color:var(--desk-meta);margin:0 0 16px;text-align:center;}
-.recent-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,185px));gap:18px;justify-content:center;}
+.recent-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,185px));gap:18px;justify-content:center;position:relative;z-index:2;padding-bottom:10px;}
+.recent-shelf-ledge{height:10px;width:min(96%,820px);margin:-4px auto 0;border-radius:3px 3px 6px 6px;pointer-events:none;
+  background:linear-gradient(180deg,color-mix(in srgb,var(--stand-a,#b88c42) 82%,var(--desk)),color-mix(in srgb,var(--stand-c,#5c3e18) 88%,var(--desk)));
+  border-top:1px solid color-mix(in srgb,var(--on-desk) 38%,transparent);
+  box-shadow:0 10px 22px -6px rgba(0,0,0,.55),0 2px 4px rgba(0,0,0,.35);}
 /* The shelf is desk-dwelling: it derives from the desk token set
    (--on-desk/--desk-meta), never the page tokens (--ink/--muted). On light
    desks those are identical; on dark desks and dark Reading Rooms (velvet,
    paper+royal-maroon) the page ink is dark and washed out against the desk. */
 .recent-card{display:flex;flex-direction:column;background:color-mix(in srgb,var(--on-desk) 5%,transparent);
   border:1px solid color-mix(in srgb,var(--on-desk) 32%,transparent);border-radius:12px;padding:8px 8px 12px;cursor:pointer;text-align:left;
-  transition:transform .2s ease,background .2s ease,border-color .2s ease,box-shadow .2s ease;
-  position:relative;overflow:hidden;}
-.recent-card:hover{transform:translateY(-4px);background:color-mix(in srgb,var(--on-desk) 10%,transparent);border-color:var(--on-desk);box-shadow:0 12px 30px -8px rgba(0,0,0,.35);}
+  transition:transform .22s cubic-bezier(.22,.7,.25,1),background .2s ease,border-color .2s ease,box-shadow .22s ease;
+  box-shadow:0 6px 14px -6px rgba(0,0,0,.38);position:relative;overflow:hidden;}
+.recent-card:hover{transform:translateY(-6px);background:color-mix(in srgb,var(--on-desk) 10%,transparent);border-color:var(--on-desk);box-shadow:0 16px 32px -10px rgba(0,0,0,.48);}
 .recent-cover-art{width:100%;aspect-ratio:2 / 3;border-radius:6px;position:relative;flex-shrink:0;
   box-shadow:0 4px 14px rgba(0,0,0,.35),0 1px 3px rgba(0,0,0,.2);overflow:hidden;display:flex;flex-direction:column;
   background:var(--ink);transition:transform .2s ease,box-shadow .2s ease;}
@@ -1453,6 +1466,7 @@ if(__rr&&__rr!=='match')document.documentElement.dataset.rr=__rr;}catch(e){}</sc
     <div id="recentShelf" class="recent-shelf" style="display:none">
       <h3 class="recent-title">Recent Books</h3>
       <div id="recentList" class="recent-grid"></div>
+      <div class="recent-shelf-ledge" aria-hidden="true"></div>
     </div>
     <p class="drop-hint" id="dropHint">— or drop an ebook (.epub, .mobi) anywhere on this page</p>
   </div>
@@ -1786,6 +1800,15 @@ if(__rr&&__rr!=='match')document.documentElement.dataset.rr=__rr;}catch(e){}</sc
           </span>
         </div>
       </div>
+    </section>
+
+    <section><h4 class="lbl">Backup &amp; Restore</h4>
+      <div style="display:flex;gap:8px">
+        <button class="btn btn-ghost" id="btnBackupExport" type="button" style="flex:1;justify-content:center">Export backup</button>
+        <button class="btn btn-ghost" id="btnBackupImport" type="button" style="flex:1;justify-content:center">Restore…</button>
+      </div>
+      <input type="file" id="backupFileIn" accept=".json,application/json" style="display:none">
+      <p class="fine">Save or restore all reading positions, bookmarks, highlights, notes, words, and settings in one JSON file.</p>
     </section>
 
     <section><h4 class="lbl">Help</h4>
@@ -3734,8 +3757,86 @@ function updateLandingUI(){
   if(typeof updateStudyHubButton === 'function') updateStudyHubButton();
 }
 
+function flyBookCloseToShelf(rect, title, thumbUrl){
+  try{
+    if(!rect || rect.width < 40 || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const sp = !!state.spreadOn;
+    const pageW = sp ? (rect.width / 2) : rect.width;
+    const pageLeft = sp ? (rect.left + rect.width / 2) : rect.left;
+
+    const bookWrap = document.createElement('div');
+    bookWrap.style.cssText = `position:fixed;left:${pageLeft}px;top:${rect.top}px;width:${pageW}px;height:${rect.height}px;` +
+      `z-index:96;pointer-events:none;transform-origin:center center;` +
+      `transform-style:preserve-3d;-webkit-transform-style:preserve-3d;`;
+
+    const underPage = document.createElement('div');
+    underPage.style.cssText = 'position:absolute;inset:0;border-radius:2px;background:var(--page);' +
+      'box-shadow:0 18px 46px -12px rgba(var(--shadow-rgb),.45);';
+    bookWrap.appendChild(underPage);
+
+    const coverLeaf = document.createElement('div');
+    coverLeaf.style.cssText = 'position:absolute;inset:0;transform-origin:left center;' +
+      'transform-style:preserve-3d;-webkit-transform-style:preserve-3d;';
+    const front = document.createElement('div');
+    front.style.cssText = 'position:absolute;inset:0;border-radius:6px;overflow:hidden;background:var(--page);' +
+      'backface-visibility:hidden;-webkit-backface-visibility:hidden;';
+    let coverUrl = thumbUrl || '';
+    if(!coverUrl && title === 'The Time Machine') coverUrl = getTimeMachineCoverDataUrl();
+    if(coverUrl && isSafeImageUrl(coverUrl)){
+      const img = document.createElement('img');
+      img.src = coverUrl;
+      img.alt = '';
+      img.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block;';
+      front.appendChild(img);
+    } else {
+      const tone = getBookCoverTheme(title || 'Book');
+      front.className = 'recent-cover-art is-faux-cover';
+      front.style.setProperty('--cover-bg', tone.bg);
+      front.style.setProperty('--cover-border', tone.border);
+      front.style.setProperty('--cover-fg', tone.fg);
+      front.style.setProperty('--cover-accent', tone.accent);
+      const inner = document.createElement('div');
+      inner.className = 'recent-cover-inner';
+      const tEl = document.createElement('div');
+      tEl.className = 'recent-cover-title';
+      tEl.textContent = title || 'Book';
+      inner.appendChild(tEl);
+      front.appendChild(inner);
+    }
+    coverLeaf.appendChild(front);
+
+    const back = document.createElement('div');
+    back.style.cssText = 'position:absolute;inset:0;border-radius:2px;background:var(--page);' +
+      'transform:rotateY(180deg);backface-visibility:hidden;-webkit-backface-visibility:hidden;';
+    coverLeaf.appendChild(back);
+    bookWrap.appendChild(coverLeaf);
+    document.body.appendChild(bookWrap);
+
+    const leafAnim = coverLeaf.animate([
+      { transform: 'perspective(1800px) rotateY(-145deg)' },
+      { transform: 'perspective(1800px) rotateY(0deg)' }
+    ], { duration: 280, easing: 'cubic-bezier(.22,.7,.25,1)', fill: 'forwards' });
+    const wrapAnim = bookWrap.animate([
+      { transform: 'translate(0,0) scale(1)', opacity: 0.96 },
+      { transform: 'translate(0,12px) scale(0.86)', opacity: 0.96, offset: 0.55 },
+      { transform: 'translate(0,26px) scale(0.32)', opacity: 0 }
+    ], { duration: 460, easing: 'cubic-bezier(.22,.7,.25,1)', fill: 'forwards' });
+    const cleanup = () => bookWrap.remove();
+    if(wrapAnim && wrapAnim.finished && typeof wrapAnim.finished.then === 'function'){
+      wrapAnim.finished.then(cleanup, cleanup);
+    } else {
+      setTimeout(cleanup, 500);
+    }
+    void leafAnim;
+  }catch(e){}
+}
+
 let _sessionPages = 0;   // pages turned since this open (session summary)
 function goHome(){
+  const wasReading = !!(state.book && body.classList.contains('state-reading'));
+  const closeRect = wasReading && el('wrap') ? el('wrap').getBoundingClientRect() : null;
+  const closeTitle = wasReading ? getActiveTitle() : '';
+  const closeThumb = (wasReading && closeTitle && typeof StoreKV !== 'undefined' && StoreKV.get) ? StoreKV.get('thumb:' + closeTitle) : '';
   closePanels();
   // Session summary on the way out: today's minutes + pages this session
   try{
@@ -3757,6 +3858,7 @@ function goHome(){
   // the landing's "words collected" stat to the wrong (previous) book.
   const bt = el('bookTitle'); if(bt){ bt.textContent = ''; bt.removeAttribute('title'); }
   updateLandingUI();
+  if(wasReading && closeRect) flyBookCloseToShelf(closeRect, closeTitle, closeThumb);
 }
 
 function resumeReading(){
@@ -10454,7 +10556,7 @@ async function pageText(){
 }
 /* Chapter-crossing title flash (F2): fires when a committed turn lands on a
    different spine section; auto-hides after 900ms. */
-let chFlashTimer = 0, chFlashLast = 0;
+let chFlashTimer = 0, chFlashLast = -2000, chGleamTimer = 0;
 function showChFlash(text){
   const f = el('chFlash');
   if(!f) return;
@@ -10468,6 +10570,14 @@ function showChFlash(text){
   f.classList.remove('hide');
   clearTimeout(chFlashTimer);
   chFlashTimer = setTimeout(() => f.classList.add('hide'), 900);
+  const w = el('wrap');
+  if(w){
+    w.classList.remove('ch-gleam');
+    void w.offsetWidth;
+    w.classList.add('ch-gleam');
+    clearTimeout(chGleamTimer);
+    chGleamTimer = setTimeout(() => w.classList.remove('ch-gleam'), 750);
+  }
 }
 function nextRelocated(timeout){
   return new Promise(res=>{
@@ -13852,6 +13962,81 @@ el('swMonitorLayout').addEventListener('change',e=>{
 if(el('swAutoOpenLast')) el('swAutoOpenLast').addEventListener('change',e=>{
   settings.autoOpenLast=e.target.checked; save();
 });
+function exportBackupJson(){
+  try{
+    const kv = {};
+    if(typeof StoreKV !== 'undefined' && StoreKV.mem){
+      for(const [k, v] of StoreKV.mem.entries()){
+        if(typeof k === 'string' && !k.startsWith('folio-locs:') && !k.startsWith('thumb:')){
+          kv[k] = v;
+        }
+      }
+    }
+    let recents = [];
+    try{ recents = parseSafeJson(localStorage.getItem('folio-recents') || '[]', []); }catch(e){}
+    const payload = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      settings: stripProtoKeys(settings),
+      recents,
+      kv
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `aurefolia-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('Backup exported');
+  }catch(e){ toast('Backup export failed'); }
+}
+function restoreBackupJson(rawText){
+  const data = parseSafeJson(rawText, null);
+  if(!data || typeof data !== 'object' || (!data.settings && !data.kv)){
+    toast('Invalid backup file');
+    return false;
+  }
+  if(data.settings && typeof data.settings === 'object'){
+    Object.assign(settings, stripProtoKeys(data.settings));
+    validateSettings();
+    save();
+    applyTheme();
+    applyFit();
+    syncControls();
+  }
+  if(Array.isArray(data.recents)){
+    try{ localStorage.setItem('folio-recents', JSON.stringify(data.recents)); }catch(e){}
+  }
+  if(data.kv && typeof data.kv === 'object' && typeof StoreKV !== 'undefined' && StoreKV.set){
+    const cleanKv = stripProtoKeys(data.kv);
+    for(const [k, v] of Object.entries(cleanKv)){
+      if(typeof k === 'string' && !k.startsWith('folio-locs:')){
+        StoreKV.set(k, v);
+      }
+    }
+  }
+  try{ if(typeof loadStats === 'function') loadStats(); }catch(e){}
+  try{ if(typeof Highlights !== 'undefined'){ Highlights.syncBadge(); Highlights.renderList(); } }catch(e){}
+  try{ if(typeof updateLandingUI === 'function') updateLandingUI(); }catch(e){}
+  toast('Backup restored');
+  return true;
+}
+if(el('btnBackupExport')) el('btnBackupExport').addEventListener('click', exportBackupJson);
+if(el('btnBackupImport') && el('backupFileIn')){
+  el('btnBackupImport').addEventListener('click', () => el('backupFileIn').click());
+  el('backupFileIn').addEventListener('change', async e => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if(!f) return;
+    try{
+      const txt = await f.text();
+      restoreBackupJson(txt);
+    }catch(err){ toast('Could not read backup file'); }
+  });
+}
 el('swDebugLog').addEventListener('change',e=>{
   settings.debugLog=e.target.checked; save();
   if(settings.debugLog){ Dbg.clear(); Dbg.log('INIT','debug logging enabled'); }
