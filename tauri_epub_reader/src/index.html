@@ -832,6 +832,23 @@ body,#landing,#loader{
     rgba(var(--sheen-rgb),0) 52%, rgba(var(--sheen-rgb),.28) 66%, rgba(var(--sheen-rgb),0) 100%);
   opacity:0;will-change:transform,opacity;transform:translateZ(0);mix-blend-mode:soft-light;
 }
+/* curved paper-bend shading wash over the turning sheet approaching the fold */
+.pt-sheet-wash{
+  position:absolute;top:0;bottom:0;width:160px;z-index:7;pointer-events:none;
+  opacity:0;will-change:transform,opacity;
+  background:linear-gradient(to right,
+    rgba(var(--shadow-rgb),0) 0%,
+    rgba(var(--shadow-rgb),.07) 42%,
+    rgba(255,255,255,.16) 76%,
+    rgba(var(--shadow-rgb),.12) 100%);
+}
+.pt-sheet-wash.dir-bwd{
+  background:linear-gradient(to left,
+    rgba(var(--shadow-rgb),0) 0%,
+    rgba(var(--shadow-rgb),.07) 42%,
+    rgba(255,255,255,.16) 76%,
+    rgba(var(--shadow-rgb),.12) 100%);
+}
 /* paper grain wash over compositor leaves: shared tile, multiply blend */
 .pt-grain{position:absolute;inset:0;pointer-events:none;background-image:var(--grain);
   opacity:.05;mix-blend-mode:multiply}
@@ -8889,6 +8906,12 @@ class PageTurnCompositor {
       edge.style.opacity = '0';
       root.appendChild(edge);
       this.edgeHighlight = edge;
+
+      const wash = document.createElement('div');
+      wash.className = 'pt-sheet-wash';
+      wash.style.cssText = `top:0;height:${VH}px;opacity:0;`;
+      root.appendChild(wash);
+      this.sheetWash = wash;
     }
 
     const sigma = PageTurnConfig.foldShadowWidth;
@@ -9291,9 +9314,9 @@ class PageTurnCompositor {
     if(this.flap){
       const fw = this.flapW || 100;
       const flapLeft = dir > 0 ? (fx - fw) : fx;
-      const flapAngle = (dir > 0 ? -1 : 1) * PageTurnConfig.maxFlapAngle * Math.pow(C, 1.2);
-      const curlScale = (0.03 + 0.97 * C * C).toFixed(3);
-      const flapOp = C < 0.01 ? 0 : (C < 0.05 ? C / 0.05 : 1);
+      const flapAngle = (dir > 0 ? -1 : 1) * PageTurnConfig.maxFlapAngle * Math.pow(C, 1.1);
+      const curlScale = (0.10 + 0.90 * Math.pow(C, 1.35)).toFixed(3);
+      const flapOp = C < 0.008 ? 0 : (C < 0.025 ? C / 0.025 : 1);
       this.flap.style.transform =
         `translateX(${flapLeft}px) scaleX(${curlScale}) rotateY(${flapAngle.toFixed(2)}deg)`;
       this.flap.style.opacity = flapOp.toFixed(3);
@@ -9319,6 +9342,13 @@ class PageTurnCompositor {
       this.ambientShadow.style.transform = `translateX(${Math.round(ambX)}px) scaleX(${Math.max(0.02, aw / 260)})`;
       this.ambientShadow.style.opacity =
         premium ? (PageTurnConfig.ambientShadowOpacity * C).toFixed(3) : '0';
+    }
+    if(this.sheetWash){
+      const onRight = dir > 0 ? (pc >= 0.5) : (pc < 0.5);
+      this.sheetWash.classList.toggle('dir-bwd', onRight);
+      this.sheetWash.style.transform = `translateX(${onRight ? fx : (fx - 160)}px)`;
+      this.sheetWash.style.opacity =
+        (!premium || (pc >= 0.5 && this.isBoundary)) ? '0' : (0.9 * C).toFixed(3);
     }
     // 6. Spine valley fades naturally as page passes midpoint and restores.
     if(this.spineValley){
@@ -9371,9 +9401,9 @@ class PageTurnCompositor {
     if(this.flap) {
       const fw = this.flapW || 100;
       const flapLeft = dir > 0 ? (bx + fx - fw) : (bx + fx);
-      const flapAngle = (dir > 0 ? -1 : 1) * PageTurnConfig.maxFlapAngle * Math.pow(C, 1.2);
-      const curlScale = (0.03 + 0.97 * C * C).toFixed(3);
-      const flapOp = C < 0.01 ? 0 : (C < 0.05 ? C / 0.05 : 1);
+      const flapAngle = (dir > 0 ? -1 : 1) * PageTurnConfig.maxFlapAngle * Math.pow(C, 1.1);
+      const curlScale = (0.10 + 0.90 * Math.pow(C, 1.35)).toFixed(3);
+      const flapOp = C < 0.008 ? 0 : (C < 0.025 ? C / 0.025 : 1);
       this.flap.style.transform =
         `translateX(${flapLeft}px) scaleX(${curlScale}) rotateY(${flapAngle.toFixed(2)}deg)`;
       this.flap.style.opacity = flapOp.toFixed(3);
@@ -9405,6 +9435,12 @@ class PageTurnCompositor {
       this.ambientShadow.style.opacity =
         premium ? (PageTurnConfig.ambientShadowOpacity * C).toFixed(3) : '0';
     }
+    if(this.sheetWash) {
+      const onRight = dir < 0;
+      this.sheetWash.classList.toggle('dir-bwd', onRight);
+      this.sheetWash.style.transform = `translateX(${Math.round(onRight ? (bx + fx) : (bx + fx - 160))}px)`;
+      this.sheetWash.style.opacity = premium ? (0.9 * C).toFixed(3) : '0';
+    }
 
     if(this.spineValley){
       this.spineValley.style.opacity = (1 - 0.45 * Math.sin(Math.PI * pc)).toFixed(3);
@@ -9435,6 +9471,7 @@ class PageTurnCompositor {
     this.flap = null;
     this.foldShadow = null;
     this.edgeHighlight = null;
+    this.sheetWash = null;
     this.ambientShadow = null;
     this.spineValley = null;
     this.backSheet = null;
