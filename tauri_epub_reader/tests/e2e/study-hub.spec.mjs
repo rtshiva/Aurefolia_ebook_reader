@@ -83,3 +83,38 @@ test('SH2 auto-open last book on launch resumes recent book automatically', asyn
   const activeTitle = await page.evaluate(() => getActiveTitle());
   expect(activeTitle).toBe('The Time Machine');
 });
+
+test('SH3 clicking recent cover zooms to single-page size and flips open', async ({ page }) => {
+  await fresh(page);
+  await openDemo(page);
+  await page.waitForFunction(() => !state.loading && !!state.rendition, null, { timeout: 12000 });
+  await page.evaluate(() => { closeBook(); goHome(); });
+  await page.waitForFunction(() => !document.body.classList.contains('state-reading'), null, { timeout: 5000 });
+
+  await page.locator('#recentList .recent-card').first().click();
+  await page.waitForFunction(() => {
+    const g = document.querySelector('body > div[style*="z-index:96"], body > div[style*="z-index: 96"]');
+    return !!g;
+  }, null, { timeout: 5000 });
+  const mid = await page.evaluate(() => {
+    const g = document.querySelector('body > div[style*="z-index:96"], body > div[style*="z-index: 96"]');
+    return {
+      origin: getComputedStyle(g).transformOrigin,
+      stageHidden: document.body.classList.contains('book-opening'),
+      rightHalfTarget: g.getAnimations().some(a => {
+        const kf = a.effect && a.effect.getKeyframes ? a.effect.getKeyframes() : [];
+        const placed = kf[1] && kf[1].transform ? kf[1].transform : '';
+        const m = placed.match(/translate\(([-\d.]+)px,/);
+        return m ? (parseFloat(g.style.left) + parseFloat(m[1])) >= innerWidth / 2 - 2 : false;
+      }),
+    };
+  });
+  expect(mid.origin).toBe('0px 0px');
+  expect(mid.stageHidden).toBe(true);
+  expect(mid.rightHalfTarget).toBe(true);
+
+  await page.waitForFunction(() => {
+    const g = document.querySelector('body > div[style*="z-index:96"], body > div[style*="z-index: 96"]');
+    return document.body.classList.contains('state-reading') && !document.body.classList.contains('book-opening') && !state.loading && !g;
+  }, null, { timeout: 12000 });
+});

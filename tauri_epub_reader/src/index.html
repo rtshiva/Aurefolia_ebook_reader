@@ -172,6 +172,8 @@ body.state-landing #posPill{display:none}
    which reads viewer rects, stays consistent. updateStageShift() caps the
    travel so the far edge never leaves the viewport. */
 #stage.desk-shift{transform:translateX(var(--stage-shift-x,0px))}
+body.book-opening #stage{opacity:0!important;visibility:hidden!important;transition:none!important}
+body.book-reveal #stage{transition:none!important}
 #wrap{grid-column:2;grid-row:1;height:100%;position:relative;animation:pagein .5s cubic-bezier(.22,.7,.25,1)}
 /* desk contact shadow: a soft ellipse grounding the book in both page modes */
 #wrap::before{content:'';position:absolute;left:-8%;right:-8%;bottom:-30px;height:36px;z-index:-2;pointer-events:none;opacity:0;
@@ -4348,6 +4350,7 @@ async function openBuffer(buf, titleHint, filePath, targetCfi, opts){
     toast('Could not open that file — Aurefolia reads DRM-free EPUBs');
   }finally{
     state.loading=false;
+    if(window.__folioOnBookReady){ const cb=window.__folioOnBookReady; window.__folioOnBookReady=null; cb(); }
     // Drain a queued open (see the loading guard above): the pending request
     // was parked instead of dropped, so run it now that the gate is free.
     await drainPendingOpen();
@@ -6609,20 +6612,45 @@ function forgetRecentBook(title){
   renderRecentShelf();
   toast('Removed "' + title + '" from reading history');
 }
-// Cinematic open: the history card's cover art flies into the reader area
-// before the book loads. Skipped for reduced-motion or missing geometry.
+// Cinematic open: the history card's cover art zooms over ~1.7s to match
+// the exact right page of the two-page layout (or single page), then flips
+// open over ~1.3s (3000ms total). The open book stays hidden (book-opening)
+// until the cover animation finishes.
 function flyCoverToReader(fromEl){
   return new Promise(resolve => {
     try{
-      if(matchMedia('(prefers-reduced-motion: reduce)').matches){ resolve(); return; }
+      if(!fromEl || matchMedia('(prefers-reduced-motion: reduce)').matches){
+        body.classList.remove('book-opening');
+        resolve();
+        return;
+      }
       const r = fromEl.getBoundingClientRect();
-      const w = el('wrap');
-      const t = w ? w.getBoundingClientRect() : null;
-      if(!r || r.width < 4 || !t || t.width < 40){ resolve(); return; }
+      if(!r || r.width < 4){
+        body.classList.remove('book-opening');
+        resolve();
+        return;
+      }
+
+      const sm = (typeof spreadMetrics === 'function') ? spreadMetrics() : { feasible: false };
+      const sp = (settings.spread !== 'off') && !!sm.feasible;
+      const my = (typeof effMarginVertical === 'function') ? effMarginVertical() : 28;
+      const pageTop = my + 38;
+      const pageH = Math.max(120, innerHeight - 2 * my - 70);
+      let fullW = Math.min(640, Math.max(40, innerWidth - 32));
+      if(typeof effWidth === 'function'){
+        const prevSpread = state.spreadOn;
+        state.spreadOn = sp;
+        fullW = Math.min(effWidth(), Math.max(40, innerWidth - 32));
+        state.spreadOn = prevSpread;
+      }
+      const fullLeft = (innerWidth - fullW) / 2;
+      const pageW = sp ? (fullW / 2) : fullW;
+      const pageLeft = sp ? (fullLeft + fullW / 2) : fullLeft;
+
       const ghost = document.createElement('div');
       ghost.style.cssText = `position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;` +
-        `z-index:94;border-radius:6px;overflow:hidden;pointer-events:none;background:var(--page);` +
-        `box-shadow:0 20px 60px -12px rgba(var(--shadow-rgb),.5);`;
+        `z-index:96;border-radius:6px;overflow:hidden;pointer-events:none;background:var(--page);` +
+        `box-shadow:0 22px 60px -12px rgba(var(--shadow-rgb),.52);transform-origin:left top;`;
       const img = fromEl.querySelector('img');
       if(img){
         const c = img.cloneNode();
@@ -6632,19 +6660,48 @@ function flyCoverToReader(fromEl){
         ghost.appendChild(fromEl.cloneNode(true));
       }
       document.body.appendChild(ghost);
-      const dx = (t.left + t.width / 2) - (r.left + r.width / 2);
-      const dy = (t.top + t.height / 2) - (r.top + r.height / 2);
-      const sx = t.width / r.width, sy = t.height / r.height;
+
+      const dx = pageLeft - r.left;
+      const dy = pageTop - r.top;
+      const sx = pageW / r.width;
+      const sy = pageH / r.height;
+      const placed = `translate(${dx.toFixed(1)}px,${dy.toFixed(1)}px) scale(${sx.toFixed(3)},${sy.toFixed(3)})`;
+
       const anim = ghost.animate([
-        { transform: 'translate(0,0) scale(1,1)', opacity: 1 },
-        { transform: `translate(${dx * 0.85}px,${dy * 0.85}px) scale(${sx},${sy})`, opacity: 1, offset: 0.8 },
-        { transform: `translate(${dx}px,${dy}px) scale(${sx},${sy})`, opacity: 0 }
-      ], { duration: 520, easing: 'cubic-bezier(.22,.7,.25,1)', fill: 'forwards' });
+        { transform: 'perspective(1800px) translate(0,0) scale(1,1) rotateY(0deg)', opacity: 1 },
+        { transform: `perspective(1800px) ${placed} rotateY(0deg)`, opacity: 1, offset: 0.58 },
+        { transform: `perspective(1800px) ${placed} rotateY(-68deg)`, opacity: 0.95, offset: 0.84 },
+        { transform: `perspective(1800px) ${placed} rotateY(-96deg)`, opacity: 0.75, offset: 0.93 },
+        { transform: `perspective(1800px) ${placed} rotateY(-108deg)`, opacity: 0 }
+      ], { duration: 3000, easing: 'cubic-bezier(.22,.7,.25,1)', fill: 'forwards' });
       let done = false;
-      const fin = () => { if(!done){ done = true; ghost.remove(); resolve(); } };
-      if(anim && anim.onfinish !== undefined) anim.onfinish = fin;
-      setTimeout(fin, 700);
-    }catch(e){ resolve(); }
+      const fin = () => {
+        if(done) return;
+        done = true;
+        window.__folioOnBookReady = null;
+        const st = el('stage');
+        body.classList.add('book-reveal');
+        body.classList.remove('book-opening');
+        if(st) void st.offsetWidth;
+        ghost.remove();
+        requestAnimationFrame(() => body.classList.remove('book-reveal'));
+        resolve();
+      };
+      const onAnimDone = () => {
+        if(!state.loading) fin();
+        else window.__folioOnBookReady = fin;
+      };
+      if(anim && anim.finished && typeof anim.finished.then === 'function'){
+        anim.finished.then(onAnimDone, onAnimDone);
+      } else if(anim && anim.onfinish !== undefined){
+        anim.onfinish = onAnimDone;
+      } else {
+        onAnimDone();
+      }
+    }catch(e){
+      body.classList.remove('book-opening');
+      resolve();
+    }
   });
 }
 function getBookCoverTheme(title){
@@ -6991,8 +7048,11 @@ async function openRecentBook(b, targetCfi, artEl){
     }
     return;
   }
-  // Cinematic cover flight (skipped when nothing to fly from)
-  if(artEl) await flyCoverToReader(artEl);
+  // Cinematic cover zoom to right-page size + flip open (keeps #stage hidden until done)
+  if(artEl){
+    body.classList.add('book-opening');
+    flyCoverToReader(artEl);
+  }
   // 2. Demo book
   if(b.title === 'The Time Machine'){
     await loadDemo(targetCfi);
