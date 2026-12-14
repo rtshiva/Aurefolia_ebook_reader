@@ -690,6 +690,37 @@ body.help-open #helpOverlay{opacity:1;visibility:visible;pointer-events:auto}
 .help-list>div:last-child{border-bottom:none}
 .help-list dt{margin:0}
 .help-list dd{margin:0;font:400 13px var(--sans);color:var(--muted);text-align:right}
+#studyModal{position:fixed;inset:0;z-index:55;display:grid;place-items:center;padding:20px;
+  background:rgba(0,0,0,.45);backdrop-filter:blur(4px);
+  opacity:0;visibility:hidden;pointer-events:none;transition:opacity .25s,visibility .25s}
+body.study-open #studyModal{opacity:1;visibility:visible;pointer-events:auto}
+.study-card{width:min(720px,95vw);max-height:84dvh;display:flex;flex-direction:column;
+  background:var(--page);color:var(--ink);border:1px solid var(--hairS);border-radius:16px;
+  box-shadow:0 30px 70px -20px rgba(var(--shadow-rgb),.55);overflow:hidden}
+.study-controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 20px;
+  border-bottom:1px solid var(--hair);background:color-mix(in srgb,var(--page) 94%,var(--ink))}
+.study-search{flex:1 1 200px;min-width:160px;padding:8px 12px;border-radius:9px;
+  border:1px solid var(--hairS);background:var(--page);color:var(--ink);
+  font:500 13px var(--sans);outline:none}
+.study-search:focus{border-color:var(--accent)}
+.study-select{padding:7px 10px;border-radius:9px;border:1px solid var(--hairS);
+  background:var(--page);color:var(--ink);font:500 12.5px var(--sans);max-width:210px}
+.study-filters{display:flex;gap:6px;flex-wrap:wrap}
+.study-list{list-style:none;margin:0;padding:12px 20px 20px;overflow-y:auto;display:flex;flex-direction:column;gap:10px}
+.study-item{padding:12px 14px;border:1px solid var(--hair);border-radius:12px;
+  background:color-mix(in srgb,var(--page) 97%,var(--ink));display:flex;flex-direction:column;gap:6px}
+.study-item-head{display:flex;align-items:center;gap:8px;font:600 11.5px var(--sans);color:var(--muted)}
+.study-dot{width:10px;height:10px;border-radius:50%;flex-shrink:0;border:1px solid rgba(0,0,0,.15)}
+.study-word-tag{font:700 10px var(--sans);letter-spacing:.06em;text-transform:uppercase;
+  padding:2px 6px;border-radius:5px;background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent)}
+.study-book{color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.study-snippet{font:400 14px/1.5 var(--serif);color:var(--ink);margin:0}
+.study-note{font:italic 12.5px/1.45 var(--sans);color:var(--muted);margin:0;
+  padding-left:10px;border-left:2px solid var(--accent)}
+.study-item-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:2px}
+.study-jump{font:600 12px var(--sans);color:var(--accent);background:none;border:none;padding:2px 0;cursor:pointer}
+.study-jump:hover{text-decoration:underline}
+.study-empty{text-align:center;padding:36px 16px;color:var(--muted);font:400 13.5px/1.5 var(--sans)}
 kbd{display:inline-block;min-width:22px;text-align:center;font:600 11.5px var(--sans);
   padding:3px 7px;border:1px solid var(--hairS);border-bottom-width:2px;border-radius:6px;
   background:color-mix(in srgb,var(--page) 60%,var(--desk));color:var(--ink)}
@@ -1407,6 +1438,10 @@ if(__rr&&__rr!=='match')document.documentElement.dataset.rr=__rr;}catch(e){}</sc
         <span id="openLabel">Open a Book…</span>
       </button>
       <button class="btn btn-ghost" id="btnDemo">Read the sample</button>
+      <button class="btn btn-ghost" id="btnStudyHub" type="button" style="display:none" title="Browse all highlights, notes, and looked-up words across books">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/><path d="M8 7h6"/><path d="M8 11h8"/></svg>
+        <span id="studyHubLabel">Notes &amp; Words</span>
+      </button>
     </div>
     <div id="curBookBadge" class="cur-book-badge" style="display:none" title="Click to resume reading">
       <div class="cur-book-dot"></div>
@@ -1666,6 +1701,8 @@ if(__rr&&__rr!=='match')document.documentElement.dataset.rr=__rr;}catch(e){}</sc
         <span class="tx"><b>Battery saver</b><small>On battery power: pause background jobs and skip page-turn animations.</small></span></label>
       <label class="sw"><input type="checkbox" id="swMonitorLayout"><span class="tr"></span>
         <span class="tx"><b>Per-monitor layout</b><small>Remember text size, spread and margins for each monitor.</small></span></label>
+      <label class="sw"><input type="checkbox" id="swAutoOpenLast"><span class="tr"></span>
+        <span class="tx"><b>Open last book on launch</b><small>Resume where you left off automatically when no file is passed.</small></span></label>
       <label class="sw"><input type="checkbox" id="swDebugLog"><span class="tr"></span>
         <span class="tx"><b>Debug logging</b><small>Keep a diagnostics ring (events + screenshots at flips and chapter transitions). Copy it with Ctrl+Shift+D. Off in release builds.</small></span></label>
       <div style="margin-top:8px"><button class="chip" id="btnCopyDbg" type="button">Copy debug diagnostics</button></div>
@@ -1879,6 +1916,32 @@ if(__rr&&__rr!=='match')document.documentElement.dataset.rr=__rr;}catch(e){}</sc
     </dl>
   </div>
 </div>
+<div id="studyModal" role="dialog" aria-modal="true" aria-label="Notes, Highlights and Vocabulary">
+  <div class="study-card">
+    <div class="sh-head">
+      <span class="sh-title">Notes, Highlights &amp; Words</span>
+      <div style="display:flex;align-items:center;gap:6px">
+        <button class="chip" id="btnStudyExportAll" type="button" title="Export all notes, highlights and words as Markdown">Export Markdown</button>
+        <button class="icon-btn" id="studyClose" aria-label="Close">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="study-controls">
+      <input id="studySearch" class="study-search" type="search" placeholder="Search notes, highlights, words, or books…" autocomplete="off" aria-label="Search study notes">
+      <select id="studyBookFilter" class="study-select" aria-label="Filter by book">
+        <option value="">All books</option>
+      </select>
+      <div class="study-filters" id="studyKindSeg">
+        <button class="chip on" data-kind="all" type="button">All</button>
+        <button class="chip" data-kind="hl" type="button">Highlights</button>
+        <button class="chip" data-kind="note" type="button">With Notes</button>
+        <button class="chip" data-kind="word" type="button">Words</button>
+      </div>
+    </div>
+    <ul id="studyList" class="study-list"></ul>
+  </div>
+</div>
 <div id="topHint"></div><div id="botHint"></div>
 <div id="drop"><div class="frame"><p>Drop your book to open it</p></div></div>
 <div id="loader" class="hide">
@@ -2083,7 +2146,7 @@ const DEFAULTS = {
   marginAuto:true, marginVertical:28, dropCaps:false, indent:false, oldstyle:false,
   pageMarginTop:20, pageMarginBottom:20, pageMarginSidesAuto:true, pageMarginSides:24,
   pageOrnaments:true,
-  warmth:0, perBookType:false, pageSound:false, grain:true, keepAwake:true, batterySaver:true, monitorLayout:true, scrollMode:false,
+  warmth:0, perBookType:false, pageSound:false, grain:true, keepAwake:true, batterySaver:true, monitorLayout:true, autoOpenLast:false, scrollMode:false,
   rrTheme:'royal-maroon', rrOrnaments:true, rrFrame:true,
   debugLog:false
 };
@@ -3665,6 +3728,7 @@ function updateLandingUI(){
     if(dropHint) dropHint.textContent = '— or drop an ebook (.epub, .mobi) anywhere on this page';
   }
   renderRecentShelf();
+  if(typeof updateStudyHubButton === 'function') updateStudyHubButton();
 }
 
 let _sessionPages = 0;   // pages turned since this open (session summary)
@@ -6502,6 +6566,7 @@ function _flushRecentBook(){
   try{ BookStorage.pruneExcept(list.map(x => x.title)); }catch(e){}
   BookStorage.updateProgress(title, pct, cfi);
   renderRecentShelf();
+  if(typeof updateStudyHubButton === 'function') updateStudyHubButton();
 }
 /* Per-book record sweep: drop every derived record for a title — thumbs
    (~10-15 KB), folio-locs (one CFI per ~1000 chars), typo/bstat/vocab/dict
@@ -6691,6 +6756,288 @@ function tryHydrateRecentThumb(b){
   else setTimeout(run, 600);
 }
 
+const STUDY_COLOR_HEX = { yellow:'#f7d64a', green:'#7fe08a', blue:'#7db8f8', pink:'#f2a0c0' };
+function collectAllStudyItems(){
+  const items = [];
+  const hls = (typeof Highlights !== 'undefined' && Highlights.all) ? Highlights.all() : [];
+  for(const h of hls){
+    if(!h || !h.bookTitle) continue;
+    items.push({
+      kind: 'hl',
+      bookTitle: h.bookTitle,
+      chapter: h.chapter || 'Chapter',
+      cfi: h.cfi || '',
+      color: h.color || 'yellow',
+      text: h.snippet || '',
+      note: h.note || '',
+      ts: h.ts || 0
+    });
+  }
+  if(typeof StoreKV !== 'undefined' && StoreKV.mem){
+    for(const [k, v] of StoreKV.mem.entries()){
+      if(typeof k === 'string' && k.startsWith('vocab:') && Array.isArray(v)){
+        const bookTitle = k.slice(6);
+        for(const w of v){
+          if(!w || !w.word) continue;
+          items.push({
+            kind: 'word',
+            bookTitle,
+            chapter: w.chapter || '',
+            cfi: w.cfi || '',
+            text: w.word,
+            note: '',
+            ts: w.ts || 0
+          });
+        }
+      }
+    }
+  }
+  items.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  return items;
+}
+function updateStudyHubButton(){
+  const btn = el('btnStudyHub');
+  if(!btn) return;
+  const count = collectAllStudyItems().length;
+  if(count > 0){
+    btn.style.display = 'inline-flex';
+    const lbl = el('studyHubLabel');
+    if(lbl) lbl.textContent = `Notes & Words (${count})`;
+  } else {
+    btn.style.display = 'none';
+  }
+}
+let studyKindFilter = 'all';
+function renderStudyList(){
+  const listEl = el('studyList');
+  const searchEl = el('studySearch');
+  const bookSel = el('studyBookFilter');
+  if(!listEl) return;
+  const all = collectAllStudyItems();
+  const q = (searchEl ? searchEl.value : '').trim().toLowerCase();
+  const bookFilter = bookSel ? bookSel.value : '';
+  const filtered = all.filter(it => {
+    if(bookFilter && it.bookTitle !== bookFilter) return false;
+    if(studyKindFilter === 'hl' && it.kind !== 'hl') return false;
+    if(studyKindFilter === 'note' && (!it.note || !it.note.trim())) return false;
+    if(studyKindFilter === 'word' && it.kind !== 'word') return false;
+    if(q){
+      const hay = `${it.bookTitle} ${it.chapter} ${it.text} ${it.note}`.toLowerCase();
+      if(!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  listEl.innerHTML = '';
+  if(!filtered.length){
+    const li = document.createElement('li');
+    li.className = 'study-empty';
+    li.textContent = all.length
+      ? 'No notes, highlights, or words match this filter.'
+      : 'No highlights, notes, or looked-up words saved yet.';
+    listEl.appendChild(li);
+    return;
+  }
+  const recents = getRecents();
+  const activeTitle = getActiveTitle();
+  for(const it of filtered){
+    const li = document.createElement('li');
+    li.className = 'study-item';
+
+    const head = document.createElement('div');
+    head.className = 'study-item-head';
+    if(it.kind === 'hl'){
+      const dot = document.createElement('span');
+      dot.className = 'study-dot';
+      dot.style.background = STUDY_COLOR_HEX[it.color] || STUDY_COLOR_HEX.yellow;
+      head.appendChild(dot);
+    } else {
+      const tag = document.createElement('span');
+      tag.className = 'study-word-tag';
+      tag.textContent = 'Word';
+      head.appendChild(tag);
+    }
+    const bk = document.createElement('span');
+    bk.className = 'study-book';
+    bk.textContent = it.chapter ? `${it.bookTitle} · ${it.chapter}` : it.bookTitle;
+    head.appendChild(bk);
+    li.appendChild(head);
+
+    if(it.text){
+      const p = document.createElement('p');
+      p.className = 'study-snippet';
+      p.textContent = it.kind === 'hl' ? `“${it.text}”` : it.text;
+      li.appendChild(p);
+    }
+    if(it.note){
+      const n = document.createElement('p');
+      n.className = 'study-note';
+      n.textContent = it.note;
+      li.appendChild(n);
+    }
+
+    const recentMatch = recents.find(r => r.title === it.bookTitle)
+      || (it.bookTitle === 'The Time Machine' ? { title: 'The Time Machine' } : null)
+      || ((state.book && activeTitle === it.bookTitle) ? { title: activeTitle } : null);
+    if(recentMatch && it.cfi){
+      const foot = document.createElement('div');
+      foot.className = 'study-item-foot';
+      const jump = document.createElement('button');
+      jump.type = 'button';
+      jump.className = 'study-jump';
+      jump.textContent = 'Open passage →';
+      jump.addEventListener('click', () => {
+        closeStudyModal();
+        openRecentBook(recentMatch, it.cfi);
+      });
+      foot.appendChild(jump);
+      li.appendChild(foot);
+    }
+    listEl.appendChild(li);
+  }
+}
+function openStudyModal(){
+  const modal = el('studyModal');
+  if(!modal) return;
+  const bookSel = el('studyBookFilter');
+  if(bookSel){
+    const prev = bookSel.value;
+    const titles = Array.from(new Set(collectAllStudyItems().map(i => i.bookTitle))).sort();
+    bookSel.innerHTML = '<option value="">All books</option>';
+    for(const t of titles){
+      const opt = document.createElement('option');
+      opt.value = t;
+      opt.textContent = t;
+      bookSel.appendChild(opt);
+    }
+    if(titles.includes(prev)) bookSel.value = prev;
+  }
+  renderStudyList();
+  body.classList.add('study-open');
+  if(el('studySearch')) setTimeout(() => el('studySearch').focus(), 40);
+}
+function closeStudyModal(){
+  body.classList.remove('study-open');
+}
+function exportAllStudyMarkdown(){
+  const all = collectAllStudyItems();
+  if(!all.length){ toast('Nothing to export yet'); return; }
+  const byBook = new Map();
+  for(const it of all){
+    if(!byBook.has(it.bookTitle)) byBook.set(it.bookTitle, { hls: [], words: [] });
+    const g = byBook.get(it.bookTitle);
+    if(it.kind === 'hl') g.hls.push(it);
+    else g.words.push(it);
+  }
+  const lines = ['# Aurefolia — Study Notes & Vocabulary', ''];
+  for(const [title, g] of byBook.entries()){
+    lines.push(`## ${title}`, '');
+    if(g.hls.length){
+      lines.push('### Highlights & Notes', '');
+      for(const h of g.hls){
+        lines.push(`- **${h.chapter || 'Chapter'}**: “${h.text}”`);
+        if(h.note) lines.push(`  - *Note:* ${h.note}`);
+      }
+      lines.push('');
+    }
+    if(g.words.length){
+      lines.push('### Vocabulary', '');
+      for(const w of g.words){
+        lines.push(`- **${w.text}**${w.chapter ? ' — ' + w.chapter : ''}`);
+      }
+      lines.push('');
+    }
+  }
+  try{
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'aurefolia-study-notes.md';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('Exported Markdown');
+  }catch(e){ toast('Export failed'); }
+}
+if(el('btnStudyHub')) el('btnStudyHub').addEventListener('click', openStudyModal);
+if(el('studyClose')) el('studyClose').addEventListener('click', closeStudyModal);
+if(el('studyModal')) el('studyModal').addEventListener('click', e => {
+  if(e.target === el('studyModal')) closeStudyModal();
+});
+if(el('studySearch')) el('studySearch').addEventListener('input', renderStudyList);
+if(el('studyBookFilter')) el('studyBookFilter').addEventListener('change', renderStudyList);
+if(el('btnStudyExportAll')) el('btnStudyExportAll').addEventListener('click', exportAllStudyMarkdown);
+document.querySelectorAll('#studyKindSeg button').forEach(btn => btn.addEventListener('click', () => {
+  studyKindFilter = btn.dataset.kind || 'all';
+  document.querySelectorAll('#studyKindSeg button').forEach(b => b.classList.toggle('on', b === btn));
+  renderStudyList();
+}));
+document.addEventListener('keydown', e => {
+  if(e.key === 'Escape' && body.classList.contains('study-open')){
+    closeStudyModal();
+    e.stopPropagation();
+  }
+});
+
+async function openRecentBook(b, targetCfi, artEl){
+  if(!b || !b.title) return;
+  const curTitle = getActiveTitle();
+  // 1. If currently active book in memory, resume reading directly
+  if(state.book && state.rendition && curTitle === b.title){
+    resumeReading();
+    if(targetCfi){
+      try{ await state.rendition.display(targetCfi); }catch(e){}
+    }
+    return;
+  }
+  // Cinematic cover flight (skipped when nothing to fly from)
+  if(artEl) await flyCoverToReader(artEl);
+  // 2. Demo book
+  if(b.title === 'The Time Machine'){
+    await loadDemo(targetCfi);
+    return;
+  }
+  const destCfi = targetCfi || b.cfi;
+  showLoader(`Opening ${b.title}…`);
+  // 3. In Tauri desktop app with saved filePath, read directly from disk
+  if(window.__TAURI_INTERNALS__ && b.filePath){
+    try{
+      const { invoke } = window.__TAURI_INTERNALS__;
+      try{
+        const handle = await invoke('book_open', { path: b.filePath });
+        if(handle && handle.hash){
+          await openBuffer(null, b.title, b.filePath, destCfi, { url: folioCacheUrl(handle.hash) });
+          return;
+        }
+      }catch(errDisk){
+        console.warn('book_open failed, falling back to read_file_bytes:', errDisk);
+      }
+      const bytes = await invoke('read_file_bytes', { path: b.filePath });
+      if(ipcByteLength(bytes) > 0){
+        const buf = ipcToBuffer(bytes);
+        await openBuffer(buf, b.title, b.filePath, destCfi);
+        return;
+      }
+    }catch(err){
+      console.warn('Native read failed for path, falling back to cache:', b.filePath, err);
+    }
+  }
+  // 4. Retrieve cached buffer from BookStorage (IndexedDB)
+  try{
+    const record = await BookStorage.getBook(b.title);
+    if(record && record.buffer){
+      await openBuffer(record.buffer, b.title, record.filePath || b.filePath, destCfi);
+      return;
+    }
+  }catch(err){
+    console.warn('IndexedDB retrieval failed:', err);
+  }
+  // 5. Book unavailable
+  hideLoader();
+  toast(`Could not open "${b.title}" — file may have been moved.`);
+}
+
 function renderRecentShelf(){
   const shelf = el('recentShelf');
   const listEl = el('recentList');
@@ -6824,57 +7171,8 @@ function renderRecentShelf(){
     card.setAttribute('role', 'button');
     card.setAttribute('aria-label', 'Open ' + (b.title || 'book'));
     const openCardInner = async () => {
-      const curTitle = getActiveTitle();
-      // 1. If currently active book in memory, resume reading directly
-      if(state.book && state.rendition && curTitle === b.title){
-        resumeReading();
-        return;
-      }
-      // Cinematic cover flight (skipped when nothing to fly from)
       const artEl = card.querySelector('.recent-cover-art');
-      if(artEl) await flyCoverToReader(artEl);
-      // 2. Demo book
-      if(b.title === 'The Time Machine'){
-        await loadDemo();
-        return;
-      }
-      showLoader(`Opening ${b.title}…`);
-      // 3. In Tauri desktop app with saved filePath, read directly from disk
-      if(window.__TAURI_INTERNALS__ && b.filePath){
-        try{
-          const { invoke } = window.__TAURI_INTERNALS__;
-          try{
-            const handle = await invoke('book_open', { path: b.filePath });
-            if(handle && handle.hash){
-              await openBuffer(null, b.title, b.filePath, b.cfi, { url: folioCacheUrl(handle.hash) });
-              return;
-            }
-          }catch(errDisk){
-            console.warn('book_open failed, falling back to read_file_bytes:', errDisk);
-          }
-          const bytes = await invoke('read_file_bytes', { path: b.filePath });
-          if(ipcByteLength(bytes) > 0){
-            const buf = ipcToBuffer(bytes);
-            await openBuffer(buf, b.title, b.filePath, b.cfi);
-            return;
-          }
-        }catch(err){
-          console.warn('Native read failed for path, falling back to cache:', b.filePath, err);
-        }
-      }
-      // 4. Retrieve cached buffer from BookStorage (IndexedDB)
-      try{
-        const record = await BookStorage.getBook(b.title);
-        if(record && record.buffer){
-          await openBuffer(record.buffer, b.title, record.filePath || b.filePath, b.cfi);
-          return;
-        }
-      }catch(err){
-        console.warn('IndexedDB retrieval failed:', err);
-      }
-      // 5. Book unavailable
-      hideLoader();
-      toast(`Could not open "${b.title}" — file may have been moved.`);
+      await openRecentBook(b, null, artEl);
     };
     // Double-click guard: the second click re-entered mid-flight and queued
     // a second full open (loader flash, session reset, duplicated work).
@@ -13142,6 +13440,7 @@ function syncControls(){
   el('swKeepAwake').checked=settings.keepAwake !== false;
   el('swBatterySaver').checked=settings.batterySaver !== false;
   el('swMonitorLayout').checked=settings.monitorLayout !== false;
+  if(el('swAutoOpenLast')) el('swAutoOpenLast').checked = settings.autoOpenLast === true;
   el('swDebugLog').checked=settings.debugLog === true;
   el('swDebugLog').disabled = !!window.__FOLIO_RELEASE_BUILD__;
   syncSize(); syncWidthSlider(); syncMarginSlider(); syncLhSlider(); syncLsSlider(); syncWsSlider(); syncPresetUI(); syncTurnSeg(); syncSpreadUI(); syncWarm(); syncPageMargins();
@@ -13440,6 +13739,9 @@ el('swBatterySaver').addEventListener('change',e=>{
 el('swMonitorLayout').addEventListener('change',e=>{
   settings.monitorLayout=e.target.checked; save();
   if(settings.monitorLayout) detectMonitor(true);   // adopt the current monitor's store now
+});
+if(el('swAutoOpenLast')) el('swAutoOpenLast').addEventListener('change',e=>{
+  settings.autoOpenLast=e.target.checked; save();
 });
 el('swDebugLog').addEventListener('change',e=>{
   settings.debugLog=e.target.checked; save();
@@ -14191,7 +14493,7 @@ const XHTML=(title,inner)=>`<?xml version="1.0" encoding="utf-8"?>
  ${inner}
 </body></html>`;
 
-async function loadDemo(){
+async function loadDemo(targetCfi){
   if(state.loading){ toast('Still opening a book — try again in a moment'); return; }
   showLoader('Setting the sample…');
   try{
@@ -14325,7 +14627,7 @@ async function loadDemo(){
     zip.file('OEBPS/cover.svg', tmCoverSvg);
 
     const buf=await zip.generateAsync({type:'arraybuffer',mimeType:'application/epub+zip'});
-    await openBuffer(buf, 'The Time Machine');
+    await openBuffer(buf, 'The Time Machine', undefined, targetCfi);
   }catch(err){
     console.error(err); hideLoader();
     toast('The sample could not be assembled');
@@ -14344,11 +14646,13 @@ StoreKV.init().then(() => {
   loadStats();
   updateLandingUI();
   checkStartupFile();
+  if(!tauriInvoke()) maybeAutoOpenLastBook();
   TTS.syncVoiceUI(); TTS.syncUI();
 }).catch(() => {
   try{ loadStats(); }catch(_){}
   try{ updateLandingUI(); }catch(_){}
   try{ checkStartupFile(); }catch(_){}
+  if(!tauriInvoke()) try{ maybeAutoOpenLastBook(); }catch(_){}
   try{ TTS.syncVoiceUI(); TTS.syncUI(); }catch(_){}
 });
 /* Speech voices populate asynchronously in browsers (voiceschanged) — refresh
@@ -14439,14 +14743,27 @@ async function openEpubPath(path){
     }
   }
 }
+async function maybeAutoOpenLastBook(){
+  if(!settings.autoOpenLast || state.book || state.loading) return;
+  const recents = getRecents();
+  if(!recents.length) return;
+  await openRecentBook(recents[0]);
+}
 async function checkStartupFile(){
   const invoke = tauriInvoke();
   if(!invoke) return; // not running inside Tauri (plain browser)
+  let openedInitial = false;
   try{
     // 1. Cold start: was the app launched with a file?
     const initial = await invoke('get_initial_file');
-    if(initial) await openEpubPath(initial);
+    if(initial){
+      openedInitial = true;
+      await openEpubPath(initial);
+    }
   }catch(e){}
+  if(!openedInitial){
+    try{ await maybeAutoOpenLastBook(); }catch(e){}
+  }
   // 2. Already running: files forwarded by single-instance get an event.
   try{
     const api = window.__TAURI__;
