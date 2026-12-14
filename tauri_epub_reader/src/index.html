@@ -796,18 +796,32 @@ body,#landing,#loader{
 }
 .pt-flap{
   position:absolute;top:0;bottom:0;z-index:11;pointer-events:none;
-  background:linear-gradient(105deg,
-    color-mix(in srgb,var(--page) 86%,var(--paper-edge)),var(--page) 22%,
-    var(--page) 78%,color-mix(in srgb,var(--page) 78%,var(--paper-edge)));
-  box-shadow:inset 0 0 26px rgba(var(--shadow-rgb),.12);
+  border-radius:14px 0 0 14px / 44px 0 0 44px;
+  background:linear-gradient(to right,
+    color-mix(in srgb,var(--page) 80%,var(--paper-edge)) 0%,
+    color-mix(in srgb,var(--page) 99%,white) 26%,
+    var(--page) 56%,
+    color-mix(in srgb,var(--page) 80%,var(--paper-edge)) 86%,
+    color-mix(in srgb,var(--page) 62%,var(--paper-edge)) 100%);
+  box-shadow:inset 1px 0 0 rgba(255,255,255,.45),inset 0 0 24px rgba(var(--shadow-rgb),.14);
   transform-style:preserve-3d;-webkit-transform-style:preserve-3d;
   will-change:transform,opacity;
   backface-visibility:hidden;-webkit-backface-visibility:hidden;
 }
+.pt-flap.dir-bwd{
+  border-radius:0 14px 14px 0 / 0 44px 44px 0;
+  background:linear-gradient(to left,
+    color-mix(in srgb,var(--page) 80%,var(--paper-edge)) 0%,
+    color-mix(in srgb,var(--page) 99%,white) 26%,
+    var(--page) 56%,
+    color-mix(in srgb,var(--page) 80%,var(--paper-edge)) 86%,
+    color-mix(in srgb,var(--page) 62%,var(--paper-edge)) 100%);
+  box-shadow:inset -1px 0 0 rgba(255,255,255,.45),inset 0 0 24px rgba(var(--shadow-rgb),.14);
+}
 /* Gaussian fold shadow S(d) = A·exp(-d²/2σ²), centred on the fold */
 .pt-fold-shadow{
   position:absolute;top:0;bottom:0;pointer-events:none;z-index:12;
-  background:radial-gradient(closest-side, rgba(var(--shadow-rgb),.42), rgba(var(--shadow-rgb),0) 72%);
+  background:radial-gradient(closest-side, rgba(var(--shadow-rgb),.48), rgba(var(--shadow-rgb),.14) 45%, rgba(var(--shadow-rgb),0) 76%);
   opacity:0;will-change:transform,opacity;transform:translateZ(0);
 }
 /* specular sheen riding the fold crease: main highlight plus a faint second
@@ -8696,20 +8710,20 @@ const PageTurnConfig = {
 
   perspective: 2200,            // 3D perspective distance in px
   maxCurvature: 22,             // px max lift toward reader: lift = Cmax * sin(πp)
-  maxFlapAngle: 32,             // degrees max rotation of curled flap at fold
-  flapWidthRatio: 0.30,         // flap width relative to leaf width (paper curl)
-  flapWidthMax: 150,            // flap width cap in px
+  maxFlapAngle: 38,             // degrees max rotation of curled flap at fold
+  flapWidthRatio: 0.34,         // flap width relative to leaf width (paper curl)
+  flapWidthMax: 170,            // flap width cap in px
 
-  foldShadowOpacity: 0.36,      // Gaussian fold shadow opacity S(d) = A·exp(-d²/2σ²)
-  foldShadowWidth: 40,          // Gaussian fold shadow spread σ in px
-  ambientShadowOpacity: 0.32,   // ambient shadow opacity A(p) = Amax·sin(πp)
-  ambientShadowWidthRatio: 0.36,// ambient shadow width relative to leaf width
-  edgeHighlightOpacity: 0.18,   // specular highlight opacity along fold crease
+  foldShadowOpacity: 0.42,      // Gaussian fold shadow opacity S(d) = A·exp(-d²/2σ²)
+  foldShadowWidth: 44,          // Gaussian fold shadow spread σ in px
+  ambientShadowOpacity: 0.38,   // ambient shadow opacity A(p) = Amax·sin(πp)
+  ambientShadowWidthRatio: 0.38,// ambient shadow width relative to leaf width
+  edgeHighlightOpacity: 0.24,   // specular highlight opacity along fold crease
 
   springDamping: 1.18,          // > 1.0 = strictly critically damped / overdamped (no bounce!)
-  springFrequency: 14,          // stiffness / settling speed
-  maxAnimationDuration: 480,    // ms max settling duration
-  clickTurnDuration: 420,       // ms duration for arrow button / key turn
+  springFrequency: 12,          // stiffness / settling speed
+  maxAnimationDuration: 500,    // ms max settling duration
+  clickTurnDuration: 500,       // ms duration for arrow button / key turn
 
 };
 
@@ -8863,7 +8877,7 @@ class PageTurnCompositor {
     if(this.quality !== 'basic') {
       const fw = Math.max(24, Math.round(Math.min(PageTurnConfig.flapWidthMax, bw * PageTurnConfig.flapWidthRatio)));
       const flap = document.createElement('div');
-      flap.className = 'pt-flap';
+      flap.className = 'pt-flap ' + (dir > 0 ? 'dir-fwd' : 'dir-bwd');
       flap.style.cssText = `top:0;height:${VH}px;width:${fw}px;opacity:0;` +
         (dir > 0 ? `transform-origin:right center;` : `transform-origin:left center;`);
       root.appendChild(flap);
@@ -8952,7 +8966,7 @@ class PageTurnCompositor {
         // 4. Ambient shadow on revealed underneath page
         const ambShadow = document.createElement('div');
         ambShadow.className = 'pt-ambient-shadow';
-        ambShadow.style.cssText = `left:0;top:0;width:260px;height:${VH}px;background:linear-gradient(to right, rgba(var(--shadow-rgb),0.45) 0%, rgba(var(--shadow-rgb),0) 100%);opacity:0;`;
+        ambShadow.style.cssText = `left:0;top:0;width:260px;height:${VH}px;background:linear-gradient(to right, rgba(var(--shadow-rgb),0.46) 0%, rgba(var(--shadow-rgb),0.26) 18%, rgba(var(--shadow-rgb),0.09) 48%, rgba(var(--shadow-rgb),0) 100%);opacity:0;`;
         root.appendChild(ambShadow);
         this.ambientShadow = ambShadow;
 
@@ -9017,7 +9031,7 @@ class PageTurnCompositor {
         // 4. Ambient shadow on revealed underneath page
         const ambShadow = document.createElement('div');
         ambShadow.className = 'pt-ambient-shadow';
-        ambShadow.style.cssText = `left:0;top:0;width:260px;height:${VH}px;background:linear-gradient(to left, rgba(var(--shadow-rgb),0.45) 0%, rgba(var(--shadow-rgb),0) 100%);opacity:0;`;
+        ambShadow.style.cssText = `left:0;top:0;width:260px;height:${VH}px;background:linear-gradient(to left, rgba(var(--shadow-rgb),0.46) 0%, rgba(var(--shadow-rgb),0.26) 18%, rgba(var(--shadow-rgb),0.09) 48%, rgba(var(--shadow-rgb),0) 100%);opacity:0;`;
         root.appendChild(ambShadow);
         this.ambientShadow = ambShadow;
 
@@ -9064,8 +9078,8 @@ class PageTurnCompositor {
       const ambShadow = document.createElement('div');
       ambShadow.className = 'pt-ambient-shadow';
       const ambGrad = dir > 0
-        ? 'linear-gradient(to right, rgba(var(--shadow-rgb),0.45) 0%, rgba(var(--shadow-rgb),0) 100%)'
-        : 'linear-gradient(to left, rgba(var(--shadow-rgb),0.45) 0%, rgba(var(--shadow-rgb),0) 100%)';
+        ? 'linear-gradient(to right, rgba(var(--shadow-rgb),0.46) 0%, rgba(var(--shadow-rgb),0.26) 18%, rgba(var(--shadow-rgb),0.09) 48%, rgba(var(--shadow-rgb),0) 100%)'
+        : 'linear-gradient(to left, rgba(var(--shadow-rgb),0.46) 0%, rgba(var(--shadow-rgb),0.26) 18%, rgba(var(--shadow-rgb),0.09) 48%, rgba(var(--shadow-rgb),0) 100%)';
       ambShadow.style.cssText = `left:0;top:0;width:260px;height:${VH}px;background:${ambGrad};opacity:0;`;
       root.appendChild(ambShadow);
       this.ambientShadow = ambShadow;
@@ -9239,9 +9253,10 @@ class PageTurnCompositor {
   // remainder of the front; phase 2 lays the paper back over the opposite
   // page. Writes stay clip-path/transform/opacity only.
   renderFull(p, pc, C){
-    const dir = this.dir, VW = this.vRect.width, spineX = this.spineX;
+    const dir = this.dir, VW = this.vRect.width;
     const premium = this.quality !== 'basic';
     const foldX = dir > 0 ? VW * (1 - pc) : VW * pc;
+    const fx = Math.round(foldX);
     const sigma = PageTurnConfig.foldShadowWidth;
     // 1. Front sheet: the flat, un-turned remainder. Phase 1 matches the
     // legacy look extended full-spread; past the crossover the front is
@@ -9251,8 +9266,8 @@ class PageTurnCompositor {
         this.sheet.style.opacity = '1';
         this.sheet.style.visibility = 'visible';
         this.sheet.style.clipPath = dir > 0
-          ? `inset(0 ${Math.round(VW - foldX)}px 0 0)`
-          : `inset(0 0 0 ${Math.round(foldX)}px)`;
+          ? `inset(0 ${VW - fx}px 0 0)`
+          : `inset(0 0 0 ${fx}px)`;
       } else {
         this.sheet.style.opacity = '0';
         this.sheet.style.visibility = 'hidden';
@@ -9264,33 +9279,36 @@ class PageTurnCompositor {
         this.backSheet.style.opacity = '0';
         this.backSheet.style.visibility = 'hidden';
       } else {
-        if(dir > 0) this.backSheet.style.clipPath = `inset(0 0 0 ${Math.round(foldX)}px)`;
-        else this.backSheet.style.clipPath = `inset(0 ${Math.round(VW - foldX)}px 0 0)`;
+        if(dir > 0) this.backSheet.style.clipPath = `inset(0 0 0 ${fx}px)`;
+        else this.backSheet.style.clipPath = `inset(0 ${VW - fx}px 0 0)`;
         this.backSheet.style.opacity = '1';
         this.backSheet.style.visibility = 'visible';
       }
     }
-    // 3. Flap rides the fold across the whole spread.
+    // 3. Flap rides the fold across the whole spread. Pin the hinge edge at
+    //    z = 0 (no translateZ) so perspective never shifts the hinge away from
+    //    fx and exposes the stationary leaf underneath.
     if(this.flap){
       const fw = this.flapW || 100;
-      const flapLeft = dir > 0 ? (foldX - fw) : foldX;
-      const flapAngle = (dir > 0 ? -1 : 1) * PageTurnConfig.maxFlapAngle * Math.pow(C, 0.8);
-      const liftZ = Math.round(PageTurnConfig.maxCurvature * C);
+      const flapLeft = dir > 0 ? (fx - fw) : fx;
+      const flapAngle = (dir > 0 ? -1 : 1) * PageTurnConfig.maxFlapAngle * Math.pow(C, 1.2);
+      const curlScale = (0.03 + 0.97 * C * C).toFixed(3);
+      const flapOp = C < 0.01 ? 0 : (C < 0.05 ? C / 0.05 : 1);
       this.flap.style.transform =
-        `translateX(${Math.round(flapLeft)}px) perspective(${PageTurnConfig.perspective}px) rotateY(${flapAngle.toFixed(2)}deg) translateZ(${liftZ}px)`;
-      this.flap.style.opacity = C < 0.02 ? '0' : '1';
+        `translateX(${flapLeft}px) scaleX(${curlScale}) rotateY(${flapAngle.toFixed(2)}deg)`;
+      this.flap.style.opacity = flapOp.toFixed(3);
       this.flap.style.filter = C > 0.02
         ? `drop-shadow(${(dir > 0 ? -1 : 1) * Math.round(4 + 14 * C)}px 8px ${Math.round(6 + 18 * C)}px rgba(var(--shadow-rgb),${(0.22 * C).toFixed(3)}))`
         : 'none';
     }
     // 4. Fold shadow + edge highlight track the fold.
     if(this.foldShadow){
-      this.foldShadow.style.transform = `translateX(${Math.round(foldX - sigma)}px)`;
+      this.foldShadow.style.transform = `translateX(${fx - sigma}px)`;
       this.foldShadow.style.opacity =
-        (PageTurnConfig.foldShadowOpacity * (0.28 + 0.72 * C)).toFixed(3);
+        (PageTurnConfig.foldShadowOpacity * C).toFixed(3);
     }
     if(this.edgeHighlight){
-      this.edgeHighlight.style.transform = `translateX(${Math.round(foldX - 3)}px)`;
+      this.edgeHighlight.style.transform = `translateX(${fx - 3}px)`;
       this.edgeHighlight.style.opacity =
         premium ? (PageTurnConfig.edgeHighlightOpacity * C).toFixed(3) : '0';
     }
@@ -9335,28 +9353,30 @@ class PageTurnCompositor {
     if(this.fullFold){ this.renderFull(p, pc, C); return; }
 
     // Fold position: forward sweeps right edge -> spine, backward mirrors.
-    const fx = dir > 0 ? bw * (1 - pc) : bw * pc;  // fold offset in leaf, §8
+    const fx = Math.round(dir > 0 ? bw * (1 - pc) : bw * pc);  // fold offset in leaf, §8
 
     // 1. Flat turning sheet shrinks as the fold advances (§17).
     // clip-path only: sheet never rotates, text never distorts or mirrors.
     // Hidden entirely until flushSnaps populated the snapshot iframes.
     if(this.sheet && this.populated) {
-      const cut = Math.round(bw * pc);
+      const cut = dir > 0 ? (bw - fx) : fx;
       this.sheet.style.clipPath = dir > 0
         ? `inset(0 ${cut}px 0 0)`
         : `inset(0 0 0 ${cut}px)`;
     }
 
     // 2. Paper curl flap hinged at the fold, lifting toward the reader (§11).
-    // Position rides transform:translateX (GPU-composited), not left.
+    // Pin hinge edge at z = 0 (no translateZ) so perspective never shifts it
+    // away from bx + fx.
     if(this.flap) {
       const fw = this.flapW || 100;
       const flapLeft = dir > 0 ? (bx + fx - fw) : (bx + fx);
-      const flapAngle = (dir > 0 ? -1 : 1) * PageTurnConfig.maxFlapAngle * Math.pow(C, 0.8);
-      const liftZ = Math.round(PageTurnConfig.maxCurvature * C);
+      const flapAngle = (dir > 0 ? -1 : 1) * PageTurnConfig.maxFlapAngle * Math.pow(C, 1.2);
+      const curlScale = (0.03 + 0.97 * C * C).toFixed(3);
+      const flapOp = C < 0.01 ? 0 : (C < 0.05 ? C / 0.05 : 1);
       this.flap.style.transform =
-        `translateX(${Math.round(flapLeft)}px) perspective(${PageTurnConfig.perspective}px) rotateY(${flapAngle.toFixed(2)}deg) translateZ(${liftZ}px)`;
-      this.flap.style.opacity = C < 0.02 ? '0' : '1';
+        `translateX(${flapLeft}px) scaleX(${curlScale}) rotateY(${flapAngle.toFixed(2)}deg)`;
+      this.flap.style.opacity = flapOp.toFixed(3);
       this.flap.style.filter = C > 0.02
         ? `drop-shadow(${(dir > 0 ? -1 : 1) * Math.round(4 + 14 * C)}px 8px ${Math.round(6 + 18 * C)}px rgba(var(--shadow-rgb),${(0.22 * C).toFixed(3)}))`
         : 'none';
@@ -9367,7 +9387,7 @@ class PageTurnCompositor {
       const sigma = PageTurnConfig.foldShadowWidth;
       this.foldShadow.style.transform = `translateX(${Math.round(bx + fx - sigma)}px)`;
       this.foldShadow.style.opacity =
-        (PageTurnConfig.foldShadowOpacity * (0.28 + 0.72 * C)).toFixed(3);
+        (PageTurnConfig.foldShadowOpacity * C).toFixed(3);
     }
 
     // 4. Specular crease highlight, narrow and soft (§14).
@@ -9851,7 +9871,7 @@ async function playTurnFx(dir, fx){
     await PageTurnPhysics.animate({
       fromP: 0,
       toP: 1,
-      initialVelocity: 1.2,
+      initialVelocity: 0.55,
       maxDuration: PageTurnConfig.clickTurnDuration,
       onProgress: curP => compositor.render(curP)
     });

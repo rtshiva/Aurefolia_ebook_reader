@@ -453,4 +453,56 @@ test.describe('page-turn triggers', () => {
     }
   });
 
+  test('PT16 curled flap hinge stays locked to the fold seam with zero gap', async ({ page }) => {
+    await fresh(page);
+    await openDemoReady(page);
+    let p = await pos(page);
+    for (let i = 0; i < 8 && !(p.idx > 0 && p.page >= 2); i++) {
+      await clickFlip(page, 1);
+      await settlePos(page, p);
+      p = await pos(page);
+    }
+
+    // Forward drag past spine (75% across spread -> middle of left page):
+    // flap right edge must stay flush with backSheet left clip edge.
+    await slowDrag(page, 1, 0.75);
+    await page.waitForFunction(() => {
+      const f = document.querySelector('.pt-compositor .pt-flap');
+      const b = document.querySelector('.pt-compositor .pt-back-sheet');
+      return f && b && getComputedStyle(f).opacity !== '0' && getComputedStyle(b).visibility !== 'hidden';
+    }, null, { timeout: 5000 });
+    const fwd = await page.evaluate(() => {
+      const f = document.querySelector('.pt-compositor .pt-flap').getBoundingClientRect();
+      const b = document.querySelector('.pt-compositor .pt-back-sheet');
+      const br = b.getBoundingClientRect();
+      const m = b.style.clipPath.match(/inset\(0(?:px)?\s+0(?:px)?\s+0(?:px)?\s+([\d.]+)px\)/);
+      const seamX = br.left + parseFloat(m[1]);
+      return { flapEdge: f.right, seamX, gap: Math.abs(f.right - seamX) };
+    });
+    expect(fwd.gap).toBeLessThanOrEqual(1);
+    await synUp(page);
+    await settlePos(page, p);
+    p = await pos(page);
+
+    // Backward drag past spine (75% across spread -> middle of right page):
+    // flap left edge must stay flush with backSheet right clip edge.
+    await slowDrag(page, -1, 0.75);
+    await page.waitForFunction(() => {
+      const f = document.querySelector('.pt-compositor .pt-flap');
+      const b = document.querySelector('.pt-compositor .pt-back-sheet');
+      return f && b && getComputedStyle(f).opacity !== '0' && getComputedStyle(b).visibility !== 'hidden';
+    }, null, { timeout: 5000 });
+    const bwd = await page.evaluate(() => {
+      const f = document.querySelector('.pt-compositor .pt-flap').getBoundingClientRect();
+      const b = document.querySelector('.pt-compositor .pt-back-sheet');
+      const br = b.getBoundingClientRect();
+      const m = b.style.clipPath.match(/inset\(0(?:px)?\s+([\d.]+)px\s+0(?:px)?\s+0(?:px)?\)/);
+      const seamX = br.right - parseFloat(m[1]);
+      return { flapEdge: f.left, seamX, gap: Math.abs(f.left - seamX) };
+    });
+    expect(bwd.gap).toBeLessThanOrEqual(1);
+    await synUp(page);
+    await settlePos(page, p);
+  });
+
 });
