@@ -375,7 +375,7 @@ body.state-landing .jump-anchor{display:none!important;}
 
 .arrow{grid-row:1;align-self:center;justify-self:center;z-index:25;width:46px;height:46px;border-radius:50%;
   display:grid;place-items:center;border:1px solid var(--hair);color:var(--on-desk);
-  background:color-mix(in srgb,var(--page) 92%,transparent);opacity:0;transition:opacity .3s,border-color .2s,transform .15s;
+  background:color-mix(in srgb,var(--page) 92%,transparent);box-shadow:0 2px 8px rgba(var(--shadow-rgb),.18);opacity:0;transition:opacity .3s,border-color .2s,transform .15s;
   cursor:pointer}
 #stage:hover .arrow{opacity:1}
 .arrow:hover{border-color:var(--ink)}
@@ -966,8 +966,9 @@ body.autoscroll::after{content:'';position:fixed;left:50%;top:50%;width:14px;hei
 }
 [data-theme="aizome"] .arrow{
   color:var(--on-desk);
-  background:color-mix(in srgb,var(--on-desk) 9%,transparent);
-  border-color:rgba(233,229,216,.26);
+  background:color-mix(in srgb,var(--desk) 84%,transparent);
+  border-color:rgba(233,229,216,.42);
+  box-shadow:0 2px 10px rgba(0,0,0,.28);
 }
 [data-theme="aizome"] .arrow:hover{border-color:rgba(233,229,216,.6)}
 [data-theme="aizome"] #rail::before{background:rgba(233,229,216,.22)}
@@ -1113,8 +1114,9 @@ body.autoscroll::after{content:'';position:fixed;left:50%;top:50%;width:14px;hei
 [data-theme="emerald"] .tb-sep{background:rgba(243,233,214,.2)}
 [data-theme="emerald"] .arrow{
   color:var(--on-desk);
-  background:color-mix(in srgb,#f3e9d6 8%,transparent);
-  border-color:rgba(212,171,85,.4);
+  background:color-mix(in srgb,var(--desk) 84%,transparent);
+  border-color:rgba(212,171,85,.55);
+  box-shadow:0 2px 10px rgba(0,0,0,.28);
 }
 [data-theme="emerald"] .arrow:hover{border-color:rgba(226,189,99,.9)}
 [data-theme="emerald"] #rail::before{background:rgba(243,233,214,.25)}
@@ -1205,8 +1207,9 @@ body.autoscroll::after{content:'';position:fixed;left:50%;top:50%;width:14px;hei
 /* gilded arrows + bright gold marks on the cloth (deep gold is for paper) */
 [data-theme="velvet"] .arrow{
   color:var(--on-desk);
-  background:color-mix(in srgb,#f3e9d6 8%,transparent);
-  border-color:rgba(212,171,85,.4);
+  background:color-mix(in srgb,var(--desk) 84%,transparent);
+  border-color:rgba(212,171,85,.55);
+  box-shadow:0 2px 10px rgba(0,0,0,.32);
 }
 [data-theme="velvet"] .arrow:hover{border-color:rgba(226,189,99,.9)}
 [data-theme="velvet"] #rail::before{background:rgba(243,233,214,.25)}
@@ -1262,8 +1265,9 @@ body.autoscroll::after{content:'';position:fixed;left:50%;top:50%;width:14px;hei
 [data-rr="royal-maroon"] .pos-pill{color:var(--desk-meta);border-color:rgba(238,217,172,.24)}
 [data-rr="royal-maroon"] .pos-pill:hover{color:var(--on-desk);border-color:rgba(238,217,172,.5)}
 [data-rr="royal-maroon"] .arrow{
-  color:var(--on-desk);border-color:rgba(238,217,172,.25);
-  background:color-mix(in srgb,var(--desk) 72%,transparent)}
+  color:var(--on-desk);border-color:rgba(238,217,172,.48);
+  background:color-mix(in srgb,var(--desk) 86%,transparent);
+  box-shadow:0 2px 10px rgba(0,0,0,.32)}
 [data-rr="royal-maroon"] .arrow:hover{border-color:rgba(226,189,99,.9)}
 [data-rr="royal-maroon"] .env-card{background:color-mix(in srgb,var(--ink) 5%,transparent)}
 /* desk-dwelling bottom chrome joins the room's gilt language: the env's
