@@ -581,9 +581,18 @@ body.toc-open #toc{transform:translateX(0);visibility:visible}
 .hl-pop-btn.danger:hover{color:#d32f2f;border-color:rgba(211,47,47,.4)}
 /* image lightbox */
 #lightbox{position:fixed;inset:0;z-index:96;background:rgba(10,8,5,.88);display:grid;place-items:center;
-  opacity:0;visibility:hidden;transition:opacity .25s,visibility .25s;cursor:zoom-out}
+  opacity:0;visibility:hidden;transition:opacity .25s,visibility .25s;cursor:zoom-out;overflow:hidden;user-select:none}
 #lightbox.show{opacity:1;visibility:visible}
-#lightbox img{max-width:92vw;max-height:92vh;border-radius:6px;box-shadow:0 30px 80px -20px rgba(0,0,0,.7)}
+#lightbox.is-zoomed{cursor:grab}
+#lightbox.is-zoomed.is-panning{cursor:grabbing}
+#lightbox img{max-width:92vw;max-height:92vh;border-radius:6px;box-shadow:0 30px 80px -20px rgba(0,0,0,.7);
+  transition:transform .16s ease-out;transform-origin:center center;will-change:transform}
+#lightbox.is-panning img{transition:none}
+.lb-controls{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:97;display:flex;align-items:center;gap:6px;
+  padding:5px 10px;border-radius:999px;background:rgba(20,16,12,.78);border:1px solid rgba(255,255,255,.18);color:#f5efe4}
+.lb-btn{background:none;border:none;color:inherit;font:600 12.5px var(--sans);padding:3px 8px;border-radius:999px;cursor:pointer}
+.lb-btn:hover{background:rgba(255,255,255,.14)}
+.lb-zoom-lbl{font:600 11.5px var(--sans);min-width:42px;text-align:center;opacity:.85}
 /* footnote popup */
 #fnPop{position:fixed;z-index:70;width:300px;background:var(--page);border:1px solid var(--hairS);border-radius:12px;
   box-shadow:0 18px 40px -12px rgba(var(--shadow-rgb),.45);padding:14px;opacity:0;visibility:hidden;transition:opacity .2s,visibility .2s}
@@ -591,6 +600,8 @@ body.toc-open #toc{transform:translateX(0);visibility:visible}
 #fnPop .fn-close{position:absolute;top:6px;right:8px;color:var(--muted);font-size:13px;padding:2px 6px;border-radius:4px}
 #fnPop .fn-close:hover{color:var(--ink)}
 #fnPop .fn-body{font:400 13.5px/1.55 var(--serif);color:var(--ink);max-height:38vh;overflow-y:auto}
+#fnPop .fn-jump{margin-top:8px;padding:0;background:none;border:none;color:var(--accent);font:600 11.5px var(--sans);cursor:pointer;display:none}
+#fnPop .fn-jump:hover{text-decoration:underline}
 /* highlights: selection color palette + floating note popup */
 .sel-hl-pal{display:flex;gap:8px;padding:8px 10px 4px;justify-content:center}
 .hl-dot{width:20px;height:20px;border-radius:50%;cursor:pointer;border:2px solid transparent}
@@ -959,7 +970,11 @@ body.at-start .board-edge.left,body.at-end .board-edge.right{visibility:visible;
 .finis-row::before,.finis-row::after{content:'';width:44px;height:1px;background:var(--hairS)}
 #finisMeta{font-size:9px;letter-spacing:.22em;opacity:.7}
 #finisMeta:empty{display:none}
-body.at-end #finis{visibility:visible;opacity:.7}
+.finis-export{pointer-events:auto;margin-top:2px;font:600 10.5px var(--sans);letter-spacing:.1em;text-transform:uppercase;
+  color:var(--accent);background:color-mix(in srgb,var(--page) 88%,transparent);border:1px solid var(--hairS);
+  border-radius:999px;padding:3px 11px;cursor:pointer}
+.finis-export:hover{border-color:var(--accent);background:var(--page)}
+body.at-end #finis{visibility:visible;opacity:.85}
 /* stacks/boards/finis are progress chrome, not motion: under reduced motion
    they stay visible with every transition cut (the flip lift never fires,
    since effectiveFx() forces crossfade when reduced motion is set) */
@@ -1529,7 +1544,7 @@ if(__rr&&__rr!=='match')document.documentElement.dataset.rr=__rr;}catch(e){}</sc
     <div class="edge-stack right" id="edgeStackR"></div>
     <div class="board-edge left" aria-hidden="true"><span id="boardTitle"></span></div>
     <div class="board-edge right" aria-hidden="true"></div>
-    <div id="finis" aria-hidden="true"><span class="finis-row"><span>Finis</span></span><span id="finisMeta"></span></div>
+    <div id="finis" aria-hidden="true"><span class="finis-row"><span>Finis</span></span><span id="finisMeta"></span><button id="btnFinisExport" class="finis-export" type="button" style="display:none">Export notes</button></div>
     <div id="gutter"></div>
     <div id="stand"><i id="standBlockL"></i><i id="standBlockR"></i></div>
     <span class="folio-vine-grp left" aria-hidden="true">
@@ -4397,6 +4412,11 @@ async function openBuffer(buf, titleHint, filePath, targetCfi, opts){
     body.classList.toggle('spread', state.spreadOn);
     syncSpreadUI();
     applyFit();
+    if(!body.classList.contains('book-opening')){
+      const actTitle = getActiveTitle();
+      const thumb = (typeof StoreKV !== 'undefined' && StoreKV.get) ? StoreKV.get('thumb:' + actTitle) : null;
+      if(typeof flyNewBookToReader === 'function') flyNewBookToReader(actTitle, thumb);
+    }
     createRendition({first:true});
     // Capture the rendition: closeBook may null it while display() is in
     // flight — dereferencing inside the catch threw unhandled and skipped
@@ -5417,7 +5437,7 @@ function wireContents(contents){
   d.addEventListener('pointerdown', onDocPointerDown);
   d.addEventListener('pointermove', e => AutoScroll.move(e), { passive:true });
   // Image lightbox + same-document footnote popups (EPUB3 noterefs) + external link interception.
-  d.addEventListener('click', e => {
+  d.addEventListener('click', async e => {
     try{
       const a = e.target.closest && e.target.closest('a[href]');
       if(a){
@@ -5436,16 +5456,24 @@ function wireContents(contents){
         }
 
         // Internal footnote or same-doc anchor navigation
+        const rel = (a.getAttribute('epub:type') || a.getAttribute('role') || a.getAttribute('rel') || '').toLowerCase();
+        const txtTrim = (a.textContent || '').trim();
+        const isNoteLike = /(^|\s)(noteref|doc-noteref|footnote)(\s|$)/.test(rel)
+          || /(^|\s)(noteref|footnote)(-ref)?(\s|$)/i.test(a.className || '')
+          || !!(a.closest && a.closest('sup'))
+          || /^(?:\[?\d+\]?|[*†‡§])$/.test(txtTrim);
+
         if(rawHref.startsWith('#')){
           let id = rawHref.slice(1);
           try{ id = decodeURIComponent(id); }catch(_){}
-          const rel = (a.getAttribute('epub:type') || a.getAttribute('role') || a.getAttribute('rel') || '').toLowerCase();
-          const isNoteRef = /(^|\s)(noteref|doc-noteref|footnote)(\s|$)/.test(rel) || /(^|\s)(noteref|footnote)(-ref)?(\s|$)/i.test(a.className || '') || /^(fn|note|footnote)/i.test(id);
+          const isNoteRef = isNoteLike || /^(fn|note|footnote)/i.test(id);
           let t = null;
           try{ t = d.getElementById(id) || (rawHref.length > 1 ? d.querySelector(rawHref) : null); }catch(_){}
           if(isNoteRef && t && t.textContent.trim()){
             const pt = iframeEventToViewport(e, Highlights.lastPtr);
-            Footnotes.show(t, pt.x, pt.y);
+            Footnotes.show(t, pt.x, pt.y, () => {
+              try{ t.scrollIntoView({ behavior: 'smooth' }); }catch(_){ try{ t.scrollIntoView(); }catch(__){} }
+            });
             return;
           }
           if(t){
@@ -5468,6 +5496,12 @@ function wireContents(contents){
         // tab; packaged: system browser). Protocol-relative "//host/…"
         // hrefs keep the external path below.
         if(!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawHref) && !rawHref.startsWith('//')){
+          const hashPos = rawHref.indexOf('#');
+          if(hashPos > 0 && isNoteLike && state.book){
+            const pt = iframeEventToViewport(e, Highlights.lastPtr);
+            const shown = await Footnotes.showCrossFile(rawHref, d, pt.x, pt.y, () => displayBookHref(rawHref, d));
+            if(shown) return;
+          }
           displayBookHref(rawHref, d);
           return;
         }
@@ -5932,13 +5966,25 @@ function fillFinisMeta(){
   }
   const mins = bs ? Math.round(bs.min || 0) : 0;
   const days = bs ? Object.keys(bs.days || {}).filter(k => (bs.days[k] || 0) > 0).length : 0;
+  const hlCount = (typeof Highlights !== 'undefined' && Highlights.forBook) ? Highlights.forBook().length : 0;
+  const vocCount = (typeof VocabLog !== 'undefined' && VocabLog.count && t) ? VocabLog.count(t) : 0;
   const parts = [];
   if(days > 1) parts.push('read across ' + days + ' days');
   else if(days === 1) parts.push('read in one sitting');
   if(mins >= 60) parts.push(Math.floor(mins / 60) + ' h ' + (mins % 60) + ' min');
   else if(mins > 0) parts.push(mins + ' min');
+  if(hlCount > 0) parts.push(hlCount + (hlCount === 1 ? ' highlight' : ' highlights'));
+  if(vocCount > 0) parts.push(vocCount + (vocCount === 1 ? ' word' : ' words'));
   m.textContent = parts.join(' · ');
+  const expBtn = el('btnFinisExport');
+  if(expBtn){
+    expBtn.style.display = (hlCount > 0 || vocCount > 0) ? 'inline-block' : 'none';
+  }
 }
+if(el('btnFinisExport')) el('btnFinisExport').addEventListener('click', e => {
+  e.stopPropagation();
+  if(typeof exportBookData === 'function') exportBookData();
+});
 
 function onRelocated(loc){
   if(!loc||!loc.start||!state.book||!state.book.spine)return;
@@ -6715,6 +6761,87 @@ function forgetRecentBook(title){
   renderRecentShelf();
   toast('Removed "' + title + '" from reading history');
 }
+/* Tactile open for newly opened books (file picker / drop / sample): non-blocking
+   cover swing over blank right page without hiding #stage. */
+function flyNewBookToReader(title, thumbUrl){
+  try{
+    if(matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const w = el('wrap');
+    const t = w ? w.getBoundingClientRect() : null;
+    if(!t || t.width < 40 || t.height < 40) return;
+    const sp = !!state.spreadOn;
+    const pageW = sp ? (t.width / 2) : t.width;
+    const pageLeft = sp ? (t.left + t.width / 2) : t.left;
+
+    const bookWrap = document.createElement('div');
+    bookWrap.setAttribute('data-folio-open', 'new');
+    bookWrap.style.cssText = `position:fixed;left:${pageLeft}px;top:${t.top}px;width:${pageW}px;height:${t.height}px;` +
+      `z-index:94;pointer-events:none;transform-style:preserve-3d;-webkit-transform-style:preserve-3d;`;
+
+    const underPage = document.createElement('div');
+    underPage.style.cssText = 'position:absolute;inset:0;border-radius:2px;background:var(--page);' +
+      'box-shadow:0 18px 46px -12px rgba(var(--shadow-rgb),.38);';
+    bookWrap.appendChild(underPage);
+
+    const coverLeaf = document.createElement('div');
+    coverLeaf.style.cssText = 'position:absolute;inset:0;transform-origin:left center;' +
+      'transform-style:preserve-3d;-webkit-transform-style:preserve-3d;';
+    const front = document.createElement('div');
+    front.style.cssText = 'position:absolute;inset:0;border-radius:6px;overflow:hidden;background:var(--page);' +
+      'backface-visibility:hidden;-webkit-backface-visibility:hidden;';
+    let coverUrl = thumbUrl || '';
+    if(!coverUrl && title === 'The Time Machine') coverUrl = getTimeMachineCoverDataUrl();
+    if(coverUrl && isSafeImageUrl(coverUrl)){
+      const img = document.createElement('img');
+      img.src = coverUrl;
+      img.alt = '';
+      img.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block;';
+      front.appendChild(img);
+    } else {
+      const tone = getBookCoverTheme(title || 'Book');
+      front.className = 'recent-cover-art is-faux-cover';
+      front.style.setProperty('--cover-bg', tone.bg);
+      front.style.setProperty('--cover-border', tone.border);
+      front.style.setProperty('--cover-fg', tone.fg);
+      front.style.setProperty('--cover-accent', tone.accent);
+      const inner = document.createElement('div');
+      inner.className = 'recent-cover-inner';
+      const tEl = document.createElement('div');
+      tEl.className = 'recent-cover-title';
+      tEl.textContent = title || 'Book';
+      inner.appendChild(tEl);
+      front.appendChild(inner);
+    }
+    coverLeaf.appendChild(front);
+
+    const back = document.createElement('div');
+    back.style.cssText = 'position:absolute;inset:0;border-radius:2px;background:var(--page);' +
+      'transform:rotateY(180deg);backface-visibility:hidden;-webkit-backface-visibility:hidden;';
+    coverLeaf.appendChild(back);
+    bookWrap.appendChild(coverLeaf);
+    document.body.appendChild(bookWrap);
+
+    const leafAnim = coverLeaf.animate([
+      { transform: 'perspective(1800px) rotateY(0deg)' },
+      { transform: 'perspective(1800px) rotateY(-90deg)', offset: 0.45 },
+      { transform: 'perspective(1800px) rotateY(-180deg)', offset: 0.78 },
+      { transform: 'perspective(1800px) rotateY(-180deg)' }
+    ], { duration: 1100, easing: 'cubic-bezier(.22,.7,.25,1)', fill: 'forwards' });
+    const wrapAnim = bookWrap.animate([
+      { opacity: 1 },
+      { opacity: 1, offset: 0.72 },
+      { opacity: 0 }
+    ], { duration: 1100, easing: 'ease-out', fill: 'forwards' });
+    const cleanup = () => bookWrap.remove();
+    if(wrapAnim && wrapAnim.finished && typeof wrapAnim.finished.then === 'function'){
+      wrapAnim.finished.then(cleanup, cleanup);
+    } else {
+      setTimeout(cleanup, 1200);
+    }
+    void leafAnim;
+  }catch(e){}
+}
+
 // Cinematic open: a single 3D book wrapper (blank page underneath + swinging
 // cover leaf) zooms from the recent card to the right page, swings the cover
 // open (-180deg) to expose the blank pages already inside, then fades out
@@ -6750,8 +6877,10 @@ function flyCoverToReader(fromEl){
       const pageW = sp ? (fullW / 2) : fullW;
       const pageLeft = sp ? (fullLeft + fullW / 2) : fullLeft;
 
+      document.querySelectorAll('body > [data-folio-open]').forEach(el => el.remove());
       // Single book wrapper scaled from card rect -> right-page rect
       const bookWrap = document.createElement('div');
+      bookWrap.setAttribute('data-folio-open', 'recent');
       bookWrap.style.cssText = `position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;` +
         `z-index:96;pointer-events:none;transform-origin:left top;` +
         `transform-style:preserve-3d;-webkit-transform-style:preserve-3d;`;
@@ -6993,7 +7122,7 @@ function collectAllStudyItems(){
             chapter: w.chapter || '',
             cfi: w.cfi || '',
             text: w.word,
-            note: '',
+            note: w.note || '',
             ts: w.ts || 0
           });
         }
@@ -7151,6 +7280,7 @@ function exportAllStudyMarkdown(){
       lines.push('### Vocabulary', '');
       for(const w of g.words){
         lines.push(`- **${w.text}**${w.chapter ? ' — ' + w.chapter : ''}`);
+        if(w.note) lines.push(`  - *Note:* ${w.note}`);
       }
       lines.push('');
     }
@@ -12294,7 +12424,24 @@ function addGrain(parent){
 
 /* ---------------- image lightbox ---------------- */
 const Lightbox = {
+  scale: 1, panX: 0, panY: 0, _dragging: false, _moved: false, _sx: 0, _sy: 0,
   el(){ return document.getElementById('lightbox'); },
+  applyTransform(){
+    const lb = this.el();
+    if(!lb) return;
+    const img = lb.querySelector('img');
+    if(img){
+      img.style.transform = `translate(${this.panX}px, ${this.panY}px) scale(${this.scale})`;
+    }
+    lb.classList.toggle('is-zoomed', this.scale > 1.01);
+    const lbl = lb.querySelector('.lb-zoom-lbl');
+    if(lbl) lbl.textContent = Math.round(this.scale * 100) + '%';
+  },
+  setZoom(next){
+    this.scale = clamp(Math.round(next * 100) / 100, 1, 4);
+    if(this.scale <= 1.01){ this.scale = 1; this.panX = 0; this.panY = 0; }
+    this.applyTransform();
+  },
   open(src){
     if(!src || !isSafeImageUrl(src)) return;
     let lb = this.el();
@@ -12303,21 +12450,94 @@ const Lightbox = {
       lb.id = 'lightbox';
       const img = document.createElement('img');
       img.alt = '';
+      img.draggable = false;
       lb.appendChild(img);
-      lb.addEventListener('click', () => this.close());
+
+      const bar = document.createElement('div');
+      bar.className = 'lb-controls';
+      bar.innerHTML = '<button class="lb-btn" data-lb="out" type="button" title="Zoom out (-)">−</button>' +
+        '<span class="lb-zoom-lbl">100%</span>' +
+        '<button class="lb-btn" data-lb="in" type="button" title="Zoom in (+)">+</button>' +
+        '<button class="lb-btn" data-lb="reset" type="button" title="Reset zoom (0)">Reset</button>';
+      bar.addEventListener('click', e => {
+        e.stopPropagation();
+        const act = e.target && e.target.dataset ? e.target.dataset.lb : '';
+        if(act === 'in') this.setZoom(this.scale + 0.4);
+        else if(act === 'out') this.setZoom(this.scale - 0.4);
+        else if(act === 'reset') this.setZoom(1);
+      });
+      lb.appendChild(bar);
+
+      lb.addEventListener('wheel', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.setZoom(this.scale + (e.deltaY < 0 ? 0.25 : -0.25));
+      }, { passive: false });
+
+      lb.addEventListener('dblclick', e => {
+        e.stopPropagation();
+        this.setZoom(this.scale > 1.1 ? 1 : 2.2);
+      });
+
+      lb.addEventListener('pointerdown', e => {
+        if(e.target && e.target.closest && e.target.closest('.lb-controls')) return;
+        this._moved = false;
+        if(this.scale > 1.01){
+          this._dragging = true;
+          this._sx = e.clientX - this.panX;
+          this._sy = e.clientY - this.panY;
+          lb.classList.add('is-panning');
+        }
+      });
+      lb.addEventListener('pointermove', e => {
+        if(!this._dragging) return;
+        const nx = e.clientX - this._sx;
+        const ny = e.clientY - this._sy;
+        if(Math.abs(nx - this.panX) > 3 || Math.abs(ny - this.panY) > 3) this._moved = true;
+        this.panX = nx;
+        this.panY = ny;
+        this.applyTransform();
+      });
+      const endPan = () => {
+        if(this._dragging){
+          this._dragging = false;
+          lb.classList.remove('is-panning');
+        }
+      };
+      lb.addEventListener('pointerup', endPan);
+      lb.addEventListener('pointercancel', endPan);
+
+      lb.addEventListener('click', e => {
+        if(e.target && e.target.closest && e.target.closest('.lb-controls')) return;
+        if(this._moved){ this._moved = false; return; }
+        this.close();
+      });
       document.body.appendChild(lb);
     }
+    this.scale = 1; this.panX = 0; this.panY = 0;
+    this.applyTransform();
     const img = lb.querySelector('img');
     if(img){
       img.onerror = () => { this.close(); };
       img.src = src;
     }
     lb.classList.add('show');
+    if(!this._keyBound){
+      this._keyBound = true;
+      document.addEventListener('keydown', e => {
+        const cur = this.el();
+        if(!cur || !cur.classList.contains('show')) return;
+        if(e.key === '+' || e.key === '='){ e.preventDefault(); this.setZoom(this.scale + 0.35); }
+        else if(e.key === '-'){ e.preventDefault(); this.setZoom(this.scale - 0.35); }
+        else if(e.key === '0'){ e.preventDefault(); this.setZoom(1); }
+      });
+    }
   },
   close(){
     const lb = this.el();
     if(lb){
-      lb.classList.remove('show');
+      lb.classList.remove('show', 'is-zoomed', 'is-panning');
+      this.scale = 1; this.panX = 0; this.panY = 0;
       const img = lb.querySelector('img');
       if(img) img.src = '';
     }
@@ -12334,7 +12554,39 @@ const Footnotes = {
     // pointerdown.
     if(this._closer){ document.removeEventListener('pointerdown', this._closer, true); this._closer = null; }
   },
-  show(node, cx, cy){
+  async showCrossFile(rawHref, sourceDoc, cx, cy, onJump){
+    try{
+      if(!state.book || !rawHref) return false;
+      const hashIdx = rawHref.indexOf('#');
+      if(hashIdx < 0) return false;
+      const pathPart = rawHref.slice(0, hashIdx);
+      let fragId = rawHref.slice(hashIdx + 1);
+      try{ fragId = decodeURIComponent(fragId); }catch(_){}
+      if(!fragId) return false;
+      const curLoc = state.rendition ? state.rendition.currentLocation() : null;
+      const curHref = curLoc && curLoc.start ? curLoc.start.href : '';
+      const resolved = curHref ? resolveRelativePath(curHref, rawHref).replace(/^\/+/, '') : pathPart;
+      const targetPath = resolved.split('#')[0];
+      let html = null;
+      const spine = state.book.spine && state.book.spine.spineItems ? state.book.spine.spineItems : [];
+      const item = spine.find(s => s && (s.href === targetPath || targetPath.endsWith('/' + s.href) || s.href.endsWith('/' + targetPath)));
+      if(item && typeof pageCache !== 'undefined'){
+        html = pageCache.getChapterHtml(item.index);
+      }
+      if(!html && item && typeof state.book.load === 'function'){
+        const loaded = await state.book.load(item.url || item.href);
+        if(typeof loaded === 'string') html = loaded;
+        else if(loaded && loaded.documentElement) html = loaded.documentElement.outerHTML;
+      }
+      if(!html) return false;
+      const parsed = new DOMParser().parseFromString(html, 'text/html');
+      const targetNode = parsed.getElementById(fragId);
+      if(!targetNode || !targetNode.textContent.trim()) return false;
+      this.show(targetNode, cx, cy, onJump);
+      return true;
+    }catch(e){ return false; }
+  },
+  show(node, cx, cy, onJump){
     let p = this.el();
     if(!p){
       p = document.createElement('div'); p.id = 'fnPop';
@@ -12344,10 +12596,20 @@ const Footnotes = {
       closeBtn.textContent = '✕';
       const bodyDiv = document.createElement('div');
       bodyDiv.className = 'fn-body';
+      const jumpBtn = document.createElement('button');
+      jumpBtn.type = 'button';
+      jumpBtn.className = 'fn-jump';
+      jumpBtn.textContent = 'Jump to note →';
       p.appendChild(closeBtn);
       p.appendChild(bodyDiv);
+      p.appendChild(jumpBtn);
       document.body.appendChild(p);
       closeBtn.addEventListener('click', () => this.close());
+      jumpBtn.addEventListener('click', () => {
+        const fn = this._onJump;
+        this.close();
+        if(typeof fn === 'function') fn();
+      });
       // Delegated link guard: footnote content is book-controlled and this is
       // a top-level popup, so the chapter-iframe link interception in
       // wireContents does not cover it — a plain <a href> would navigate the
@@ -12405,6 +12667,9 @@ const Footnotes = {
       em.textContent = '(empty note)';
       bodyEl.appendChild(em);
     }
+    this._onJump = typeof onJump === 'function' ? onJump : null;
+    const jBtn = p.querySelector('.fn-jump');
+    if(jBtn) jBtn.style.display = this._onJump ? 'inline-block' : 'none';
     p.classList.add('show');
     p.style.left = clamp(cx - 140, 10, innerWidth - 300) + 'px';
     p.style.top = clamp(cy + 14, 60, innerHeight - 200) + 'px';
@@ -13714,6 +13979,19 @@ const VocabLog = {
   count(title){
     try{ const v = StoreKV.get('vocab:' + title); return Array.isArray(v) ? v.length : 0; }
     catch(e){ return 0; }
+  },
+  setNote(word, note, title){
+    try{
+      const key = 'vocab:' + (title || getActiveTitle());
+      const list = StoreKV.get(key) || [];
+      if(!Array.isArray(list)) return false;
+      const item = list.find(e => e && e.word === word);
+      if(!item) return false;
+      item.note = String(note || '').trim();
+      StoreKV.set(key, list);
+      if(typeof updateStudyHubButton === 'function') updateStudyHubButton();
+      return true;
+    }catch(e){ return false; }
   }
 };
 // Feature: pronounce the selection through the speech engine — one tap
@@ -14249,6 +14527,42 @@ function renderVocabList(){
       defEl.textContent = def;
       li.appendChild(defEl);
     }
+    if(v.note){
+      const noteEl = document.createElement('div');
+      noteEl.className = 'bm-snip';
+      noteEl.style.fontStyle = 'italic';
+      noteEl.textContent = v.note;
+      li.appendChild(noteEl);
+    }
+    const noteBtn = document.createElement('button');
+    noteBtn.type = 'button';
+    noteBtn.className = 'study-jump';
+    noteBtn.style.marginTop = '4px';
+    noteBtn.textContent = v.note ? 'Edit note' : '+ Add note';
+    noteBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      if(li.querySelector('.voc-note-in')) return;
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.className = 'study-search voc-note-in';
+      inp.style.cssText = 'margin-top:6px;width:100%;box-sizing:border-box;padding:5px 8px;font-size:12px;';
+      inp.placeholder = 'Add personal note or translation…';
+      inp.value = v.note || '';
+      const saveNote = () => {
+        VocabLog.setNote(v.word, inp.value, title);
+        renderVocabList();
+      };
+      inp.addEventListener('click', ev => ev.stopPropagation());
+      inp.addEventListener('keydown', ev => {
+        ev.stopPropagation();
+        if(ev.key === 'Enter'){ ev.preventDefault(); saveNote(); }
+        else if(ev.key === 'Escape'){ renderVocabList(); }
+      });
+      inp.addEventListener('blur', saveNote);
+      li.appendChild(inp);
+      inp.focus();
+    });
+    li.appendChild(noteBtn);
     li.style.cursor = v.cfi ? 'pointer' : 'default';
     li.addEventListener('click', () => {
       if(v.cfi && state.rendition){

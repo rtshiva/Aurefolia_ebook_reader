@@ -92,12 +92,9 @@ test('SH3 clicking recent cover zooms to single-page size and flips open', async
   await page.waitForFunction(() => !document.body.classList.contains('state-reading'), null, { timeout: 5000 });
 
   await page.locator('#recentList .recent-card').first().click();
-  await page.waitForFunction(() => {
-    const g = document.querySelector('body > div[style*="z-index:96"], body > div[style*="z-index: 96"]');
-    return !!g;
-  }, null, { timeout: 5000 });
+  await page.waitForFunction(() => !!document.querySelector('body > div[data-folio-open="recent"]'), null, { timeout: 5000 });
   const mid = await page.evaluate(() => {
-    const g = document.querySelector('body > div[style*="z-index:96"], body > div[style*="z-index: 96"]');
+    const g = document.querySelector('body > div[data-folio-open="recent"]');
     return {
       origin: getComputedStyle(g).transformOrigin,
       stageHidden: document.body.classList.contains('book-opening'),
@@ -114,7 +111,7 @@ test('SH3 clicking recent cover zooms to single-page size and flips open', async
   expect(mid.rightHalfTarget).toBe(true);
 
   await page.waitForFunction(() => {
-    const g = document.querySelector('body > div[style*="z-index:96"], body > div[style*="z-index: 96"]');
+    const g = document.querySelector('body > div[data-folio-open="recent"]');
     return document.body.classList.contains('state-reading') && !document.body.classList.contains('book-opening') && !state.loading && !g;
   }, null, { timeout: 12000 });
 });
@@ -160,4 +157,45 @@ test('SH4 bookshelf ledge, close-book flip, chapter gleam, and backup restore wo
   await page.click('#btnHome');
   await page.waitForFunction(() => !document.body.classList.contains('state-reading'), null, { timeout: 5000 });
   await expect(page.locator('#recentShelf .recent-shelf-ledge')).toBeVisible();
+});
+
+test('SH5 footnote jump button, lightbox zoom/pan, vocab note, and finis export work', async ({ page }) => {
+  await fresh(page);
+  await openDemo(page);
+  await page.waitForFunction(() => !state.loading && !!state.rendition, null, { timeout: 12000 });
+
+  // 1. Footnote popup with Jump to note button
+  await page.evaluate(() => {
+    const note = document.createElement('div');
+    note.textContent = 'Endnote explanation text';
+    Footnotes.show(note, 200, 200, () => { window.__fnJumped = true; });
+  });
+  await expect(page.locator('#fnPop')).toHaveClass(/show/);
+  await expect(page.locator('#fnPop .fn-jump')).toBeVisible();
+  await page.locator('#fnPop .fn-jump').click();
+  expect(await page.evaluate(() => !!window.__fnJumped)).toBe(true);
+
+  // 2. Lightbox zoom & reset
+  await page.evaluate(() => {
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    Lightbox.open(png);
+  });
+  await expect(page.locator('#lightbox')).toHaveClass(/show/);
+  await expect(page.locator('#lightbox .lb-zoom-lbl')).toHaveText('100%');
+  await page.locator('#lightbox button[data-lb="in"]').click();
+  await expect(page.locator('#lightbox .lb-zoom-lbl')).toHaveText('140%');
+  await page.locator('#lightbox button[data-lb="reset"]').click();
+  await expect(page.locator('#lightbox .lb-zoom-lbl')).toHaveText('100%');
+  await page.evaluate(() => Lightbox.close());
+
+  // 3. Vocab personal note + Study Browser + Finis summary
+  await page.evaluate(() => {
+    VocabLog.add('recondite', 'I — The Fourth Dimension', 'epubcfi(/6/4!/4/2/1:0)');
+    VocabLog.setNote('recondite', 'little known; abstruse');
+    window.renderVocabList();
+    window.fillFinisMeta();
+  });
+  await expect(page.locator('#vocList')).toContainText('little known; abstruse');
+  await expect(page.locator('#finisMeta')).toContainText('1 word');
+  await expect(page.locator('#btnFinisExport')).toHaveCSS('display', 'block');
 });
