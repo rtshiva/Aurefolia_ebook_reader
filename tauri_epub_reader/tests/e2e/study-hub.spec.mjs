@@ -199,3 +199,30 @@ test('SH5 footnote jump button, lightbox zoom/pan, vocab note, and finis export 
   await expect(page.locator('#finisMeta')).toContainText('1 word');
   await expect(page.locator('#btnFinisExport')).toHaveCSS('display', 'block');
 });
+
+test('SH6 landing Open a book primary button has readable contrast across all themes', async ({ page }) => {
+  await fresh(page);
+  const themes = ['paper', 'light', 'sepia', 'ember', 'aizome', 'emerald', 'velvet', 'midnight', 'oled'];
+  for (const theme of themes) {
+    await page.evaluate((th) => {
+      document.documentElement.setAttribute('data-theme', th);
+      document.documentElement.removeAttribute('data-rr');
+    }, theme);
+    const { fg, bg } = await page.evaluate(() => {
+      const cs = getComputedStyle(document.getElementById('btnOpen'));
+      return { fg: cs.color, bg: cs.backgroundColor };
+    });
+    expect(fg, `theme ${theme} text must contrast with background`).not.toBe(bg);
+  }
+  await page.evaluate(() => {
+    document.documentElement.setAttribute('data-theme', 'paper');
+    document.documentElement.setAttribute('data-rr', 'royal-maroon');
+  });
+  const rr = await page.evaluate(() => {
+    const cs = getComputedStyle(document.getElementById('btnOpen'));
+    return { fg: cs.color, bg: cs.backgroundColor, bgImage: cs.backgroundImage };
+  });
+  expect(rr.bgImage).toContain('linear-gradient');
+  expect(rr.fg).not.toBe(rr.bg);
+  expect(rr.bgImage).not.toContain(rr.fg);
+});

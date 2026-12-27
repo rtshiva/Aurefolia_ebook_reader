@@ -84,7 +84,7 @@ body:not(.state-landing) #landing{opacity:0;visibility:hidden;pointer-events:non
 /* landing dwells on the desk, not on the page — desk-token text keeps it
    legible over dark rooms (royal-maroon) and dark cloth desks alike */
 #landing{color:var(--on-desk)}
-#landing .btn{color:var(--on-desk)}
+#landing .btn-ghost{color:var(--on-desk);border-color:color-mix(in srgb,var(--on-desk) 36%,transparent)}
 #landing .btn-ghost:hover{border-color:var(--on-desk)}
 #ghost{position:absolute;right:-6vw;top:50%;transform:translateY(-52%);font:600 56vh/1 var(--serif);
   color:var(--ghost);opacity:.05;pointer-events:none;user-select:none;letter-spacing:-.06em}
@@ -1366,6 +1366,8 @@ body.autoscroll::after{content:'';position:fixed;left:50%;top:50%;width:14px;hei
 [data-rr="royal-maroon"] #railFill,[data-rr="royal-maroon"] #railKnob,
 [data-rr="royal-maroon"] #chPlay{background:var(--rr-gold)}
 [data-rr="royal-maroon"] .bb-dot{background:var(--rr-gold);opacity:.75}
+[data-rr="royal-maroon"] .btn-primary{background:linear-gradient(180deg,#e0ba62,#c29b3e);border-color:#a8823c;color:#241703}
+[data-rr="royal-maroon"] .btn-primary:hover{background:linear-gradient(180deg,#eec874,#d0a848);border-color:#a8823c;color:#241703}
 
 /* ---- Reading Room dressing. The corners + medallion are ROOM furniture:
    fixed at the viewport corners in #rrRoom, independent of the book's
@@ -4881,29 +4883,43 @@ function markPublisherDropcaps(d){
   try{ win = d.defaultView; }catch(e){}
   if(!win || !win.getComputedStyle) return;
   const paras = d.querySelectorAll('body > p:first-of-type, section > p:first-of-type, article > p:first-of-type, div > p:first-of-type');
+  const candidates = [];
   paras.forEach(p => {
     const kid = p.firstElementChild;
     if(!kid || kid.dataset.folioPubDropcap) return;
     // the span must wrap exactly the drop letter — longer runs keep the
     // publisher's own styling (their intent covers more than one letter)
     if((kid.textContent || '').trim().length !== 1) return;
-    let cs = null, csP = null;
-    try{ cs = win.getComputedStyle(kid); csP = win.getComputedStyle(p); }catch(e){ return; }
-    if(!cs || !csP) return;
-    const fs = parseFloat(cs.fontSize) || 0;
-    const pfs = parseFloat(csP.fontSize) || 16;
-    // Drop caps come in two publisher flavors: floated spans and absolutely
-    // positioned ones — both hand-tuned to the publisher's font metrics and
-    // both out-styled by nothing under the app's forced font stack.
-    const positioned = cs.cssFloat !== 'none' || cs.position === 'absolute' || cs.position === 'fixed';
-    if(positioned && fs > pfs * 1.4){
-      kid.dataset.folioPubDropcap = '1';
-      // per-doc arm: buildCSS scopes the re-render rule to this class, so
-      // docs without publisher caps never get first-letter sizing
-      d.documentElement.classList.add('folio-has-pub-dropcap');
-      Dbg.log('CSS', 'pub-dropcap', { cls: kid.className && String(kid.className).slice(0, 30), fs: Math.round(fs), pos: cs.position });
-    }
+    candidates.push([p, kid]);
   });
+  if(!candidates.length) return;
+  // Temporarily disable #folio-dyn so our span font-size override doesn't mask
+  // the publisher's oversized drop-cap letter before we measure and mark it.
+  const dyn = d.getElementById('folio-dyn');
+  const prevDisabled = dyn ? dyn.disabled : false;
+  if(dyn) dyn.disabled = true;
+  try{
+    for(const [p, kid] of candidates){
+      let cs = null, csP = null;
+      try{ cs = win.getComputedStyle(kid); csP = win.getComputedStyle(p); }catch(e){ continue; }
+      if(!cs || !csP) continue;
+      const fs = parseFloat(cs.fontSize) || 0;
+      const pfs = parseFloat(csP.fontSize) || 16;
+      // Drop caps come in two publisher flavors: floated spans and absolutely
+      // positioned ones — both hand-tuned to the publisher's font metrics and
+      // both out-styled by nothing under the app's forced font stack.
+      const positioned = cs.cssFloat !== 'none' || cs.position === 'absolute' || cs.position === 'fixed';
+      if(positioned && fs > pfs * 1.4){
+        kid.dataset.folioPubDropcap = '1';
+        // per-doc arm: buildCSS scopes the re-render rule to this class, so
+        // docs without publisher caps never get first-letter sizing
+        d.documentElement.classList.add('folio-has-pub-dropcap');
+        Dbg.log('CSS', 'pub-dropcap', { cls: kid.className && String(kid.className).slice(0, 30), fs: Math.round(fs), pos: cs.position });
+      }
+    }
+  } finally {
+    if(dyn) dyn.disabled = prevDisabled;
+  }
 }
 function isImageOnlyDoc(d){
   if(!d || !d.body) return false;
