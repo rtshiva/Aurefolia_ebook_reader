@@ -2953,9 +2953,18 @@ html,body{background:${t.page} !important;}
     -webkit-hyphens:auto; hyphens:auto; overflow-wrap:break-word;
     touch-action:pan-y !important; /* horizontal drags become pointer events for the fold engine */
   }
-p,li,dd,dt,blockquote,td,th,figcaption,div,section,article,span,h1,h2,h3,h4,h5,h6,a,strong,b,em,i,small,pre{
+/* Force reader typography and ink across publisher inline/block classes
+   (e.g. Google Docs/Word/Calibre exports wrapping text in span.c1/font/etc.
+   with hardcoded color:#000, Arial, 11pt, or background:#fff). Scoped with
+   html body so it beats publisher class rules even with !important, while
+   leaving highlights, dropcaps, code, and table pagination untouched. */
+html body :is(p,li,dd,dt,blockquote,td,th,figcaption,div,section,article,span,h1,h2,h3,h4,h5,h6,a,strong,b,em,i,small,sub,sup,pre,cite,q,abbr,time,del,ins,s,u,dfn,bdi,bdo,label,summary,address,center,header,footer,nav,aside,main,hgroup,legend,font){
   letter-spacing:inherit !important; word-spacing:inherit !important; line-height:inherit !important;}
-p,li,dd,dt,blockquote,td,th,figcaption,div,section,article,pre{font-size:1rem !important;}
+html body :is(p,li,dd,dt,blockquote,td,th,figcaption,div,section,article,span,strong,b,em,i,small,sub,sup,cite,q,abbr,time,del,ins,s,u,dfn,bdi,bdo,label,summary,address,center,header,footer,nav,aside,main,hgroup,legend,font):not(.fio-broken-img-t){
+  color:inherit !important; font-family:inherit !important;}
+html body :is(p,li,dd,dt,blockquote,td,th,figcaption,div,section,article,pre){font-size:1rem !important;}
+html body :is(span,strong,b,em,i,cite,q,abbr,time,del,ins,s,u,dfn,bdi,bdo,label,font):not([data-folio-pub-dropcap]){font-size:inherit !important;}
+html body :is(p,div,section,article,span,header,footer,nav,aside,main,hgroup):not(.fio-hl):not(.epubjs-hl):not(.fio-broken-img):not(.folio-pg):not(.folio-ph){background-color:transparent !important;}
 h1,h2,h3,h4,h5,h6{font-family:${stack} !important;color:inherit !important;text-align:left;}
 p,li,dd,blockquote{text-align:${j?'justify':'left'} !important;}
 p{margin:0 0 1.05em !important;text-indent:0 !important;orphans:2;widows:2;text-wrap:pretty;}
