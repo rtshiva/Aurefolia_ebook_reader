@@ -800,6 +800,7 @@ pub fn unpack_mobi(
 
     // 2. Write extracted images
     let mut cover_item_id = None;
+    let mut cover_rel_path = None;
     for (idx, img) in extracted_images.iter().enumerate() {
         let p = images_dir.join(&img.filename);
         fs::write(&p, &img.bytes)
@@ -812,6 +813,7 @@ pub fn unpack_mobi(
         if let Some(cov_off) = metadata.cover_offset {
             if img.rel_0 == cov_off {
                 cover_item_id = Some(format!("img_{:04}", idx + 1));
+                cover_rel_path = Some(img.rel_path.clone());
             }
         }
     }
@@ -820,6 +822,42 @@ pub fn unpack_mobi(
     let mut spine_items = Vec::new();
     let mut manifest_items = Vec::new();
     let mut nav_points = Vec::new();
+
+    // If the MOBI declares a cover image, prepend a dedicated image-only
+    // cover.xhtml page to the spine so the cover renders as the opening leaf
+    // (matching the shelf icon and open animation).
+    if let Some(ref cov_href) = cover_rel_path {
+        let cover_xhtml = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="utf-8"/>
+  <title>Cover</title>
+  <style>
+    body {{ margin: 0; padding: 0; text-align: center; }}
+    img {{ max-width: 100%; max-height: 100%; height: auto; }}
+  </style>
+</head>
+<body id="cover">
+  <div><img src="{}" alt="Cover"/></div>
+</body>
+</html>"#,
+            escape_xml(cov_href)
+        );
+        let cover_path = target_dir.join("cover.xhtml");
+        fs::write(&cover_path, &cover_xhtml)
+            .map_err(|e| format!("Cannot write cover.xhtml: {}", e))?;
+        manifest_files.push(ManifestFile {
+            zip_path: "cover.xhtml".to_string(),
+            size: cover_xhtml.len() as u64,
+        });
+        spine_items.push(r#"    <itemref idref="cover"/>"#.to_string());
+        manifest_items.push(
+            r#"    <item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>"#
+                .to_string(),
+        );
+    }
 
     for (idx, ch) in chapters.iter().enumerate() {
         let ch_id = format!("ch_{:04}", idx + 1);
@@ -2076,12 +2114,128 @@ fn clean_chapter_body(text: &str) -> String {
         i = next_tag;
     }
 
+    balance_xhtml_tags(&out)
+}
+
+/// Repairs mismatched, orphaned, and unclosed HTML tags so the chapter parses
+/// cleanly as strict `application/xhtml+xml`. MOBI files commonly wrap page
+/// breaks in `<div><mbp:pagebreak/></div>`, leaving a trailing `<div>` on one
+/// chapter slice and an orphan `</div>` at the start of the next.
+fn balance_xhtml_tags(html: &str) -> String {
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut stack: Vec<String> = Vec::new();
+    let mut i = 0usize;
+
+    while i < html.len() {
+        let Some(rel_lt) = html[i..].find('<') else {
+            out.push_str(&html[i..]);
+            break;
+        };
+        let lt = i + rel_lt;
+        if lt > i {
+            out.push_str(&html[i..lt]);
+        }
+
+        // Preserve comments / processing instructions / declarations verbatim
+        if html[lt..].starts_with("<!--") {
+            if let Some(end_rel) = html[lt..].find("-->") {
+                let end = lt + end_rel + 3;
+                out.push_str(&html[lt..end]);
+                i = end;
+                continue;
+            }
+            out.push_str(&html[lt..]);
+            break;
+        }
+        if html[lt..].starts_with("<?") || html[lt..].starts_with("<!") {
+            if let Some(end_rel) = find_tag_end_bounded(&html[lt..], 65536) {
+                let end = lt + end_rel + 1;
+                out.push_str(&html[lt..end]);
+                i = end;
+                continue;
+            }
+            out.push_str(&html[lt..]);
+            break;
+        }
+
+        let Some(close_rel) = find_tag_end_bounded(&html[lt..], 65536) else {
+            out.push_str(&html[lt..]);
+            break;
+        };
+        let tag_end = lt + close_rel + 1;
+        let tag = &html[lt..tag_end];
+        let inner = &tag[1..tag.len() - 1];
+
+        if let Some(rest) = inner.strip_prefix('/') {
+            let name = rest
+                .trim_start()
+                .split(|c: char| c.is_ascii_whitespace() || c == '/')
+                .next()
+                .unwrap_or("");
+            if name.is_empty() {
+                i = tag_end;
+                continue;
+            }
+            if let Some(pos) = stack.iter().rposition(|open| open.eq_ignore_ascii_case(name)) {
+                while stack.len() > pos {
+                    if let Some(open) = stack.pop() {
+                        out.push_str("</");
+                        out.push_str(&open);
+                        out.push('>');
+                    }
+                }
+            }
+            // Otherwise it's an orphan closing tag (e.g. leading </div>) — drop it.
+        } else {
+            let trimmed = inner.trim_start();
+            let name = trimmed
+                .split(|c: char| c.is_ascii_whitespace() || c == '/')
+                .next()
+                .unwrap_or("");
+            let self_closing = inner.trim_end().ends_with('/');
+            let is_valid_name = !name.is_empty()
+                && name
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|b| b.is_ascii_alphabetic());
+            if !self_closing && is_valid_name {
+                stack.push(name.to_string());
+            }
+            out.push_str(tag);
+        }
+
+        i = tag_end;
+    }
+
+    while let Some(open) = stack.pop() {
+        out.push_str("</");
+        out.push_str(&open);
+        out.push('>');
+    }
+
     out
 }
 
 #[cfg(test)]
 mod mobi_fix_tests {
     use super::*;
+
+    #[test]
+    fn test_balance_xhtml_tags_pagebreak_div_wrappers() {
+        // Exact pattern seen in Fahrenheit 451 MOBI:
+        // <div><mbp:pagebreak/></div> between chapters leaves trailing <div>
+        // and leading orphan </div> across chapter splits.
+        let html = "<div><p>Title</p><div><mbp:pagebreak/></div><div><p>Body</p><div><mbp:pagebreak/></div>";
+        let chapters = split_into_chapters(html);
+        assert!(chapters.len() >= 2);
+        assert_eq!(chapters[0].body, "<div><p>Title</p><div></div></div>");
+        assert_eq!(chapters[1].body, "<div><p>Body</p><div></div></div>");
+        if chapters.len() >= 3 {
+            assert_eq!(chapters[2].body, "");
+        }
+        // Mixed-case open/close tags are closed with the exact opened case for XML
+        assert_eq!(balance_xhtml_tags("</div><DIV><p>Hi</div>"), "<DIV><p>Hi</p></DIV>");
+    }
 
     #[test]
     fn test_fix1_sanitize_html_tag_no_infinite_loop() {
@@ -2340,9 +2494,10 @@ mod mobi_fix_tests {
         let cleaned = clean_chapter_body(&big);
         assert_eq!(cleaned, "<p>tail</p>");
         // Run-on unclosed tags (no '>' until far ahead) degrade to the
-        // single-tag skip: the giant tag swallows up to the first '>'.
+        // single-tag skip: the giant tag swallows up to the first '>', and
+        // balance_xhtml_tags strips the resulting orphan </p> for valid XHTML.
         let runon: String = "<iframe src=x".repeat(1600) + "<p>tail</p>";
-        assert_eq!(clean_chapter_body(&runon), "tail</p>");
+        assert_eq!(clean_chapter_body(&runon), "tail");
     }
 
     #[test]
