@@ -1610,7 +1610,37 @@ fn split_into_chapters_with_images(
         });
     }
 
+    // Drop completely empty chapters (e.g. trailing fragment after a final
+    // `<div><mbp:pagebreak/></div>`) so readers don't hit a blank page before
+    // Finis. Keep any chapter carrying text, images, SVGs, or filepos anchors,
+    // and always keep at least one chapter if the whole book is empty.
+    let non_empty: Vec<ChapterChunk> = result
+        .iter()
+        .filter(|ch| has_meaningful_chapter_content(&ch.body))
+        .cloned()
+        .collect();
+    if !non_empty.is_empty() {
+        return non_empty;
+    }
+
     result
+}
+
+fn has_meaningful_chapter_content(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    if lower.contains("<img") || lower.contains("<svg") || lower.contains("id=\"filepos_") {
+        return true;
+    }
+    let mut in_tag = false;
+    for ch in body.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag && !c.is_whitespace() => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Extracts a chapter title from the first heading tag or defaults to Chapter N.

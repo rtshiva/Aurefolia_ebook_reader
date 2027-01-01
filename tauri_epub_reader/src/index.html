@@ -199,9 +199,9 @@ body.state-reading #wrap::before{opacity:1}
 #viewer.curl-right::before{opacity:1;transform:rotate(-12deg) translateY(-6px);}
 #viewer.curl-left::after{opacity:1;transform:rotate(12deg) translateY(-6px);}
 
-.running-header{position:absolute;top:-24px;left:0;right:0;height:20px;display:flex;justify-content:space-between;
-  align-items:center;padding:0 8px;pointer-events:none;user-select:none;z-index:10;opacity:.75;}
-.run-head-col{font:600 10.5px var(--sans);letter-spacing:.16em;text-transform:uppercase;color:var(--muted);
+.running-header{position:absolute;top:-28px;left:0;right:0;height:20px;display:flex;justify-content:space-between;
+  align-items:center;padding:0 12px;pointer-events:none;user-select:none;z-index:10;opacity:.92;}
+.run-head-col{font:600 10.5px var(--sans);letter-spacing:.16em;text-transform:uppercase;color:var(--desk-meta);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:46%;}
 body:not(.spread) #runningHeader{justify-content:center;}
 body:not(.spread) #runHeadLeft{display:none;}
@@ -310,6 +310,14 @@ body.state-landing #deskDim{display:none;}
   border:1px solid var(--hairS);border-radius:9px;outline:none;color:var(--ink);
   font:500 13px var(--sans);padding:8px 12px;}
 #sheetFilter:focus{border-color:var(--accent);}
+.sh-details{margin-top:10px;border:1px solid var(--hair);border-radius:10px;background:color-mix(in srgb,var(--ink) 3%,transparent);overflow:hidden;}
+.sh-details > summary{list-style:none;cursor:pointer;padding:9px 12px;font:600 12px var(--sans);color:var(--muted);display:flex;align-items:center;justify-content:space-between;user-select:none;}
+.sh-details > summary::-webkit-details-marker{display:none;}
+.sh-details > summary::after{content:'▸';font-size:11px;transition:transform .16s ease;opacity:.75;}
+.sh-details[open] > summary::after{transform:rotate(90deg);}
+.sh-details > summary:hover{color:var(--ink);background:color-mix(in srgb,var(--ink) 4%,transparent);}
+.sh-details-body{padding:2px 12px 12px;border-top:1px solid var(--hair);}
+.sh-details-body .tts-adv-box{margin-top:8px !important;padding:0 !important;background:none !important;border:none !important;border-radius:0 !important;}
 /* highlight color legend/filter dots */
 .hl-legend{display:flex;gap:8px;padding:8px 10px 6px;justify-content:center;}
 .hl-legend-dot{width:22px;height:22px;border-radius:50%;border:2px solid transparent;cursor:pointer;
@@ -377,7 +385,7 @@ body.state-landing .jump-anchor{display:none!important;}
 .env-prev-emerald{background:linear-gradient(to right,#073614 0 15%,#f5eedc 15% 85%,#073614 85% 100%);
   color:#2b2318;font-family:'Literata',serif;border-bottom:3px solid #c29b3e}
 /* Reading Room card previews: desk · gilt · paper bands */
-.rr-prev-match{background:linear-gradient(to right,var(--desk) 0 15%,var(--accent) 15% 26%,var(--page) 26% 100%);
+.rr-prev-match{background:linear-gradient(135deg,var(--desk) 0 28%,var(--page) 28% 100%);
   color:var(--ink);border-bottom:3px solid var(--accent)}
 .rr-prev-maroon{background:linear-gradient(to right,#431120 0 15%,#c9a45c 15% 26%,#f7f1e3 26% 100%);
   color:#2b2318;font-family:'Literata',serif;border-bottom:3px solid #c9a45c}
@@ -776,7 +784,28 @@ body.dropping #drop{display:block}
 #toast{position:fixed;bottom:calc(92px + env(safe-area-inset-bottom));left:50%;transform:translate(-50%,14px);
   z-index:99;background:var(--ink);color:var(--page);padding:10px 18px;border-radius:999px;font:400 13px var(--sans);
   opacity:0;pointer-events:none;transition:opacity .3s,transform .3s;max-width:86vw;text-align:center}
+#sheet,#toc,#searchDrawer,#studyModal,.study-list,.toc-list{
+  scrollbar-width:thin;
+  scrollbar-color:color-mix(in srgb,var(--ink) 22%,transparent) transparent;
+}
+#sheet::-webkit-scrollbar,#toc::-webkit-scrollbar,#searchDrawer::-webkit-scrollbar,.study-list::-webkit-scrollbar,.toc-list::-webkit-scrollbar{width:8px;height:8px;}
+#sheet::-webkit-scrollbar-thumb,#toc::-webkit-scrollbar-thumb,#searchDrawer::-webkit-scrollbar-thumb,.study-list::-webkit-scrollbar-thumb,.toc-list::-webkit-scrollbar-thumb{
+  background:color-mix(in srgb,var(--ink) 20%,transparent);border-radius:999px;border:2px solid transparent;background-clip:content-box;
+}
+#sheet::-webkit-scrollbar-thumb:hover,#toc::-webkit-scrollbar-thumb:hover,#searchDrawer::-webkit-scrollbar-thumb:hover,.study-list::-webkit-scrollbar-thumb:hover,.toc-list::-webkit-scrollbar-thumb:hover{
+  background:color-mix(in srgb,var(--ink) 36%,transparent);background-clip:content-box;
+}
 #toast.show{opacity:1;transform:translate(-50%,0)}
+#openErrOverlay{position:fixed;inset:0;z-index:95;display:none;align-items:center;justify-content:center;
+  padding:20px;background:rgba(12,10,8,.52);backdrop-filter:blur(4px);}
+#openErrOverlay.open{display:flex;}
+.open-err-card{width:min(440px,100%);background:var(--page);color:var(--ink);border:1px solid var(--hairS);
+  border-radius:16px;padding:24px 26px 20px;box-shadow:0 24px 64px rgba(0,0,0,.38);font-family:var(--sans);}
+.open-err-title{margin:0 0 8px;font:600 17px/1.3 var(--sans);color:var(--ink);}
+.open-err-msg{margin:0;font:400 13.5px/1.55 var(--sans);color:var(--ink);word-break:break-word;}
+.open-err-hint{margin:10px 0 0;font:400 12.5px/1.5 var(--sans);color:var(--muted);
+  padding:10px 12px;border-radius:10px;background:color-mix(in srgb,var(--ink) 5%,transparent);border:1px solid var(--hair);}
+.open-err-actions{display:flex;justify-content:flex-end;margin-top:18px;}
 
 /* ---------- reading guide ---------- */
 #guide{position:fixed;left:0;right:0;height:84px;top:0;transform:translateY(-300px);will-change:transform;z-index:26;pointer-events:none;opacity:0;transition:opacity .25s;
@@ -1062,6 +1091,7 @@ body.autoscroll::after{content:'';position:fixed;left:50%;top:50%;width:14px;hei
   box-shadow:0 2px 10px rgba(0,0,0,.28);
 }
 [data-theme="aizome"] .arrow:hover{border-color:rgba(233,229,216,.6)}
+[data-theme="aizome"] .run-head-col{color:var(--on-desk);opacity:.85}
 [data-theme="aizome"] #rail::before{background:rgba(233,229,216,.22)}
 [data-theme="aizome"] .ch-seg{border-color:rgba(233,229,216,.18)}
 [data-theme="aizome"] .ch-seg:hover{background:rgba(233,229,216,.14)}
@@ -1078,8 +1108,8 @@ body.autoscroll::after{content:'';position:fixed;left:50%;top:50%;width:14px;hei
 [data-theme="aizome"] .recent-book-author{color:var(--desk-meta)}
 [data-theme="aizome"] .rule-double{border-color:rgba(233,229,216,.38)}
 [data-theme="aizome"] .loader-rule{background:rgba(233,229,216,.2)}
-[data-theme="aizome"] .btn{color:var(--on-desk);border-color:rgba(233,229,216,.4)}
-[data-theme="aizome"] .btn-ghost:hover{border-color:var(--on-desk)}
+[data-theme="aizome"] #landing .btn{color:var(--on-desk);border-color:rgba(233,229,216,.4)}
+[data-theme="aizome"] #landing .btn-ghost:hover{border-color:var(--on-desk)}
 [data-theme="aizome"] .btn-primary{background:var(--accent);border-color:var(--accent);color:#fff}
 [data-theme="aizome"] .btn-primary:hover{background:#d4492f;border-color:#d4492f}
 [data-theme="aizome"] .recent-progress-bar{background:rgba(233,229,216,.18)}
@@ -1200,6 +1230,7 @@ body.autoscroll::after{content:'';position:fixed;left:50%;top:50%;width:14px;hei
 [data-theme="emerald"] #bookTitle{color:var(--desk-meta)}
 [data-theme="emerald"] .pos-pill{color:var(--desk-meta);border-color:rgba(243,233,214,.24)}
 [data-theme="emerald"] .pos-pill:hover{color:var(--on-desk);border-color:rgba(243,233,214,.5)}
+[data-theme="emerald"] .run-head-col{color:var(--on-desk);opacity:.85}
 [data-theme="emerald"] #topbar :is(.icon-btn,.aa-btn,.wm-btn):hover{background:color-mix(in srgb,#f3e9d6 10%,transparent)}
 [data-theme="emerald"] .wm-btn{color:var(--on-desk)}
 [data-theme="emerald"] .tb-sep{background:rgba(243,233,214,.2)}
@@ -1227,8 +1258,8 @@ body.autoscroll::after{content:'';position:fixed;left:50%;top:50%;width:14px;hei
 [data-theme="emerald"] .recent-book-author{color:var(--desk-meta)}
 [data-theme="emerald"] .rule-double{border-color:rgba(243,233,214,.35)}
 [data-theme="emerald"] .loader-rule{background:rgba(243,233,214,.2)}
-[data-theme="emerald"] .btn{color:var(--on-desk);border-color:rgba(243,233,214,.38)}
-[data-theme="emerald"] .btn-ghost:hover{border-color:var(--on-desk)}
+[data-theme="emerald"] #landing .btn{color:var(--on-desk);border-color:rgba(243,233,214,.38)}
+[data-theme="emerald"] #landing .btn-ghost:hover{border-color:var(--on-desk)}
 [data-theme="emerald"] .btn-primary{
   background:linear-gradient(180deg,#e0ba62,#c29b3e);
   border-color:#a8823c;color:#241703;
@@ -1292,6 +1323,7 @@ body.autoscroll::after{content:'';position:fixed;left:50%;top:50%;width:14px;hei
 [data-theme="velvet"] #bookTitle{color:var(--desk-meta)}
 [data-theme="velvet"] .pos-pill{color:var(--desk-meta);border-color:rgba(243,233,214,.24)}
 [data-theme="velvet"] .pos-pill:hover{color:var(--on-desk);border-color:rgba(243,233,214,.5)}
+[data-theme="velvet"] .run-head-col{color:var(--on-desk);opacity:.85}
 [data-theme="velvet"] #topbar :is(.icon-btn,.aa-btn,.wm-btn):hover{background:color-mix(in srgb,#f3e9d6 10%,transparent)}
 [data-theme="velvet"] .wm-btn{color:var(--on-desk)}
 [data-theme="velvet"] .tb-sep{background:rgba(243,233,214,.2)}
@@ -1321,8 +1353,8 @@ body.autoscroll::after{content:'';position:fixed;left:50%;top:50%;width:14px;hei
 [data-theme="velvet"] .recent-book-author{color:var(--desk-meta)}
 [data-theme="velvet"] .rule-double{border-color:rgba(243,233,214,.35)}
 [data-theme="velvet"] .loader-rule{background:rgba(243,233,214,.2)}
-[data-theme="velvet"] .btn{color:var(--on-desk);border-color:rgba(243,233,214,.38)}
-[data-theme="velvet"] .btn-ghost:hover{border-color:var(--on-desk)}
+[data-theme="velvet"] #landing .btn{color:var(--on-desk);border-color:rgba(243,233,214,.38)}
+[data-theme="velvet"] #landing .btn-ghost:hover{border-color:var(--on-desk)}
 [data-theme="velvet"] .btn-primary{
   background:linear-gradient(180deg,#e0ba62,#c29b3e);
   border-color:#a8823c;color:#241703;
@@ -1355,6 +1387,9 @@ body.autoscroll::after{content:'';position:fixed;left:50%;top:50%;width:14px;hei
 [data-rr="royal-maroon"] #bookTitle{color:var(--desk-meta)}
 [data-rr="royal-maroon"] .pos-pill{color:var(--desk-meta);border-color:rgba(238,217,172,.24)}
 [data-rr="royal-maroon"] .pos-pill:hover{color:var(--on-desk);border-color:rgba(238,217,172,.5)}
+[data-rr="royal-maroon"] .run-head-col{color:var(--on-desk);opacity:.85}
+[data-rr="royal-maroon"] .ch-seg{border-color:rgba(238,217,172,.2)}
+[data-rr="royal-maroon"] .ch-seg:hover{background:rgba(238,217,172,.14)}
 [data-rr="royal-maroon"] .arrow{
   color:var(--on-desk);border-color:rgba(238,217,172,.48);
   background:color-mix(in srgb,var(--desk) 86%,transparent);
@@ -1655,6 +1690,11 @@ if(__rr&&__rr!=='match')document.documentElement.dataset.rr=__rr;}catch(e){}</sc
         </button>
       </div>
     </section>
+    <section><h4 class="lbl">Paper</h4><div class="theme-row" id="themeRow"></div></section>
+    <section>
+      <div class="row-head"><h4 class="lbl">Night warmth</h4><button class="chip" id="warmOff">Off</button></div>
+      <div class="slider-row"><input type="range" id="warmRange" min="0" max="100" step="5" aria-label="Night warmth"><output id="warmOut"></output></div>
+    </section>
     <section id="rrSection">
       <h4 class="lbl">Reading Room</h4>
       <div class="env-cards" id="rrCards">
@@ -1696,6 +1736,15 @@ if(__rr&&__rr!=='match')document.documentElement.dataset.rr=__rr;}catch(e){}</sc
         <button class="step" id="sizePlus" aria-label="Larger">+</button>
         <output id="sizeOut"></output>
       </div>
+      <label class="sw" style="margin-top:8px"><input type="checkbox" id="swDropCaps"><span class="tr"></span>
+        <span class="tx"><b>Drop capitals</b><small>Large decorative opening letter on chapter beginnings.</small></span></label>
+      <label class="sw"><input type="checkbox" id="swJustify"><span class="tr"></span>
+        <span class="tx"><b>Justify text</b><small>Flush edges with automatic hyphenation.</small></span></label>
+      <label class="sw"><input type="checkbox" id="swIndent"><span class="tr"></span>
+        <span class="tx"><b>Classic indents</b><small>First-line indents instead of gaps between paragraphs, like a printed novel.</small></span></label>
+      <label class="sw"><input type="checkbox" id="swOldstyle"><span class="tr"></span>
+        <span class="tx"><b>Old-style numerals</b><small>Text figures that sit like lowercase letters, for a bookish feel.</small></span></label>
+      <label class="sw" style="margin-top:6px"><input type="checkbox" id="swPerBook"><span class="tr"></span>Remember typography per book</label>
     </section>
 
     <section><h4 class="lbl">Layout</h4>
@@ -1716,9 +1765,7 @@ if(__rr&&__rr!=='match')document.documentElement.dataset.rr=__rr;}catch(e){}</sc
       <p class="fine">Paper flip turns the page like a leaf; slide pushes it across; instant keeps only the swap.</p>
     </section>
 
-    <section>
-      <label class="sw"><input type="checkbox" id="swDropCaps"><span class="tr"></span>
-        <span class="tx"><b>Drop capitals</b><small>Large decorative opening letter on chapter beginnings.</small></span></label>
+    <section><h4 class="lbl">Reading Aids</h4>
       <label class="sw"><input type="checkbox" id="swBionic"><span class="tr"></span>
         <span class="tx"><b>Bionic reading</b><small>The first letters of words are bolded to anchor the eye.</small></span></label>
       <label class="sw"><input type="checkbox" id="swGuide"><span class="tr"></span>
@@ -1729,6 +1776,9 @@ if(__rr&&__rr!=='match')document.documentElement.dataset.rr=__rr;}catch(e){}</sc
         <span class="tx"><b>Scroll reading</b><small>The mouse wheel glides through pages without the fold animation.</small></span></label>
       <label class="sw"><input type="checkbox" id="swGrain" checked><span class="tr"></span>
         <span class="tx"><b>Paper texture</b><small>A faint grain over pages and page turns.</small></span></label>
+    </section>
+
+    <section><h4 class="lbl">System</h4>
       <label class="sw"><input type="checkbox" id="swKeepAwake"><span class="tr"></span>
         <span class="tx"><b>Keep screen awake</b><small>While read aloud is playing, the display will not time out.</small></span></label>
       <label class="sw"><input type="checkbox" id="swBatterySaver"><span class="tr"></span>
@@ -1737,23 +1787,14 @@ if(__rr&&__rr!=='match')document.documentElement.dataset.rr=__rr;}catch(e){}</sc
         <span class="tx"><b>Per-monitor layout</b><small>Remember text size, spread and margins for each monitor.</small></span></label>
       <label class="sw"><input type="checkbox" id="swAutoOpenLast"><span class="tr"></span>
         <span class="tx"><b>Open last book on launch</b><small>Resume where you left off automatically when no file is passed.</small></span></label>
-      <label class="sw"><input type="checkbox" id="swDebugLog"><span class="tr"></span>
-        <span class="tx"><b>Debug logging</b><small>Keep a diagnostics ring (events + screenshots at flips and chapter transitions). Copy it with Ctrl+Shift+D. Off in release builds.</small></span></label>
-      <div style="margin-top:8px"><button class="chip" id="btnCopyDbg" type="button">Copy debug diagnostics</button></div>
-      <label class="sw"><input type="checkbox" id="swJustify"><span class="tr"></span>
-        <span class="tx"><b>Justify text</b><small>Flush edges with automatic hyphenation.</small></span></label>
-      <label class="sw"><input type="checkbox" id="swIndent"><span class="tr"></span>
-        <span class="tx"><b>Classic indents</b><small>First-line indents instead of gaps between paragraphs, like a printed novel.</small></span></label>
-      <label class="sw"><input type="checkbox" id="swOldstyle"><span class="tr"></span>
-        <span class="tx"><b>Old-style numerals</b><small>Text figures that sit like lowercase letters, for a bookish feel.</small></span></label>
-    </section>
-
-    <section><h4 class="lbl">Paper</h4><div class="theme-row" id="themeRow"></div></section>
-
-    <section>
-      <div class="row-head"><h4 class="lbl">Night warmth</h4><button class="chip" id="warmOff">Off</button></div>
-      <div class="slider-row"><input type="range" id="warmRange" min="0" max="100" step="5" aria-label="Night warmth"><output id="warmOut"></output></div>
-      <label class="sw" style="margin-top:10px"><input type="checkbox" id="swPerBook"><span class="tr"></span>Remember typography per book</label>
+      <details class="sh-details">
+        <summary>Diagnostics</summary>
+        <div class="sh-details-body">
+          <label class="sw"><input type="checkbox" id="swDebugLog"><span class="tr"></span>
+            <span class="tx"><b>Debug logging</b><small>Keep a diagnostics ring (events + screenshots at flips and chapter transitions). Copy it with Ctrl+Shift+D. Off in release builds.</small></span></label>
+          <div style="margin-top:8px"><button class="chip" id="btnCopyDbg" type="button">Copy debug diagnostics</button></div>
+        </div>
+      </details>
     </section>
 
     <section id="secTtsVoice"><h4 class="lbl">Read aloud</h4>
@@ -1769,54 +1810,59 @@ if(__rr&&__rr!=='match')document.documentElement.dataset.rr=__rr;}catch(e){}</sc
       <div class="seg" id="voiceSeg" style="margin-top:8px"></div>
       <p class="fine" style="margin-top:6px">Press <kbd>V</kbd> while reading aloud to switch narrator anytime.</p>
 
-      <div class="tts-adv-box" style="margin-top:12px;padding:10px;background:var(--hairS);border:1px solid var(--hair);border-radius:10px">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
-          <span class="fine" style="font-weight:600;margin:0">Execution Backend</span>
-        </div>
-        <div class="seg" id="ttsBackendSeg" style="display:grid;grid-template-columns:1fr 1fr;gap:3px;padding:3px">
-          <button data-backend="auto" type="button" class="sel" title="Auto-picks Native Rust in desktop, WASM in browser">Auto (Rec.)</button>
-          <button data-backend="native-ort" type="button" title="Forces multi-threaded C++/Rust ONNX Runtime">Native Rust ONNX</button>
-          <button data-backend="wasm-worker" type="button" title="Forces background Web Worker WASM">Worker WASM</button>
-          <button data-backend="web-speech" type="button" title="Forces OS speech synthesis">System Voice</button>
-        </div>
+      <details class="sh-details">
+        <summary>Advanced speech options</summary>
+        <div class="sh-details-body">
+          <div class="tts-adv-box">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+              <span class="fine" style="font-weight:600;margin:0">Execution Backend</span>
+            </div>
+            <div class="seg" id="ttsBackendSeg" style="display:grid;grid-template-columns:1fr 1fr;gap:3px;padding:3px">
+              <button data-backend="auto" type="button" class="sel" title="Auto-picks Native Rust in desktop, WASM in browser">Auto (Rec.)</button>
+              <button data-backend="native-ort" type="button" title="Forces multi-threaded C++/Rust ONNX Runtime">Native Rust ONNX</button>
+              <button data-backend="wasm-worker" type="button" title="Forces background Web Worker WASM">Worker WASM</button>
+              <button data-backend="web-speech" type="button" title="Forces OS speech synthesis">System Voice</button>
+            </div>
 
-        <div id="ttsThreadsRow" style="display:flex;align-items:center;justify-content:space-between;margin-top:10px">
-          <span class="fine" style="font-weight:600;margin:0">CPU Threads</span>
-          <div class="seg" id="ttsThreadsSeg" style="padding:2px">
-            <button data-threads="0" type="button" class="sel" style="padding:4px 8px;font-size:11.5px">Auto</button>
-            <button data-threads="2" type="button" style="padding:4px 8px;font-size:11.5px">2</button>
-            <button data-threads="4" type="button" style="padding:4px 8px;font-size:11.5px">4</button>
-            <button data-threads="6" type="button" style="padding:4px 8px;font-size:11.5px">6</button>
-            <button data-threads="8" type="button" style="padding:4px 8px;font-size:11.5px">8</button>
+            <div id="ttsThreadsRow" style="display:flex;align-items:center;justify-content:space-between;margin-top:10px">
+              <span class="fine" style="font-weight:600;margin:0">CPU Threads</span>
+              <div class="seg" id="ttsThreadsSeg" style="padding:2px">
+                <button data-threads="0" type="button" class="sel" style="padding:4px 8px;font-size:11.5px">Auto</button>
+                <button data-threads="2" type="button" style="padding:4px 8px;font-size:11.5px">2</button>
+                <button data-threads="4" type="button" style="padding:4px 8px;font-size:11.5px">4</button>
+                <button data-threads="6" type="button" style="padding:4px 8px;font-size:11.5px">6</button>
+                <button data-threads="8" type="button" style="padding:4px 8px;font-size:11.5px">8</button>
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-top:12px;padding-top:8px;border-top:1px solid var(--hair)">
+              <span class="fine" style="font-weight:600;margin:0">Speed Benchmark</span>
+              <button class="chip" id="btnRunTtsBenchmark" type="button">⚡ Run Diagnostic</button>
+            </div>
+            <div id="ttsBenchmarkCard" class="fine" style="margin-top:6px;line-height:1.45;color:var(--muted)">
+              <span>Click "Run Diagnostic" to test speech engine latency on this device.</span>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px">
+              <span class="fine" style="font-weight:600;margin:0">Engine trace (last 200 events)</span>
+              <button class="chip" id="btnCopyTtsDiag" type="button">Copy TTS diagnostics</button>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px">
+              <span class="fine" style="font-weight:600;margin:0">Engine policy</span>
+              <div class="seg" id="ttsPolicySeg">
+                <button data-policy="kitten-first" type="button">Kitten-first</button>
+                <button data-policy="fastest" type="button">Fastest (legacy)</button>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-top:6px">
+              <span class="fine" style="font-weight:600;margin:0">Kitten patience</span>
+              <span style="display:flex;align-items:center;gap:8px">
+                <input type="range" id="ttsPatienceRange" min="0" max="10000" step="250" style="width:130px" aria-label="Kitten patience in milliseconds">
+                <output id="ttsPatienceOut" class="fine" style="min-width:52px;text-align:right"></output>
+              </span>
+            </div>
           </div>
         </div>
-
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-top:12px;padding-top:8px;border-top:1px solid var(--hair)">
-          <span class="fine" style="font-weight:600;margin:0">Speed Benchmark</span>
-          <button class="chip" id="btnRunTtsBenchmark" type="button">⚡ Run Diagnostic</button>
-        </div>
-        <div id="ttsBenchmarkCard" class="fine" style="margin-top:6px;line-height:1.45;color:var(--muted)">
-          <span>Click "Run Diagnostic" to test speech engine latency on this device.</span>
-        </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px">
-          <span class="fine" style="font-weight:600;margin:0">Engine trace (last 200 events)</span>
-          <button class="chip" id="btnCopyTtsDiag" type="button">Copy TTS diagnostics</button>
-        </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px">
-          <span class="fine" style="font-weight:600;margin:0">Engine policy</span>
-          <div class="seg" id="ttsPolicySeg">
-            <button data-policy="kitten-first" type="button">Kitten-first</button>
-            <button data-policy="fastest" type="button">Fastest (legacy)</button>
-          </div>
-        </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-top:6px">
-          <span class="fine" style="font-weight:600;margin:0">Kitten patience</span>
-          <span style="display:flex;align-items:center;gap:8px">
-            <input type="range" id="ttsPatienceRange" min="0" max="10000" step="250" style="width:130px" aria-label="Kitten patience in milliseconds">
-            <output id="ttsPatienceOut" class="fine" style="min-width:52px;text-align:right"></output>
-          </span>
-        </div>
-      </div>
+      </details>
     </section>
 
     <section><h4 class="lbl">Backup &amp; Restore</h4>
@@ -2012,6 +2058,16 @@ if(__rr&&__rr!=='match')document.documentElement.dataset.rr=__rr;}catch(e){}</sc
 <div id="hlPop" hidden></div>
 <div id="nudgeHud" class="nudge-hud hide" aria-hidden="true"></div>
 <div id="toast"></div>
+<div id="openErrOverlay" role="alertdialog" aria-modal="true" aria-labelledby="openErrTitle" aria-describedby="openErrMsg">
+  <div class="open-err-card">
+    <h2 id="openErrTitle" class="open-err-title">Could not open book</h2>
+    <p id="openErrMsg" class="open-err-msg"></p>
+    <p id="openErrHint" class="open-err-hint" hidden></p>
+    <div class="open-err-actions">
+      <button type="button" class="btn btn-primary" id="openErrOk">OK</button>
+    </div>
+  </div>
+</div>
 <input id="file" type="file" accept=".epub,.mobi,.azw,.azw3,application/epub+zip,application/x-mobipocket-ebook" hidden>
 
 <script>
@@ -2969,6 +3025,8 @@ html body :is(span,strong,b,em,i,cite,q,abbr,time,del,ins,s,u,dfn,bdi,bdo,label,
 html body :is(p,div,section,article,span,header,footer,nav,aside,main,hgroup):not(.fio-hl):not(.epubjs-hl):not(.fio-broken-img):not(.folio-pg):not(.folio-ph){background-color:transparent !important;}
 h1,h2,h3,h4,h5,h6{font-family:${stack} !important;color:inherit !important;text-align:left;}
 p,li,dd,blockquote{text-align:${j?'justify':'left'} !important;}
+html body p[align="center"],html body div[align="center"],html body center{text-align:center !important;text-indent:0 !important;}
+html body p[align="right"],html body div[align="right"]{text-align:right !important;text-indent:0 !important;}
 p{margin:0 0 1.05em !important;text-indent:0 !important;orphans:2;widows:2;text-wrap:pretty;}
 h1,h2,h3{margin:1.6em 0 .8em !important;}
 blockquote{margin:1.3em 1.6em !important;padding-left:1.1em;border-left:2px solid ${t.hairS} !important;}
@@ -3572,6 +3630,7 @@ function showLoader(msg){ el('loaderMsg').textContent=msg||'Typesetting…'; el(
 function hideLoader(){ const d=Date.now()-(state.t0||0); setTimeout(()=>el('loader').classList.add('hide'), Math.max(0,450-d)); }
 
 async function closeBook(){
+  document.title = 'Aurefolia';
   Dbg.log('OPEN', 'close', { title: getActiveTitle() });
   Dbg._totals.clear();
   flushRelocCold(); // last page turn's position must survive the close
@@ -3875,6 +3934,7 @@ function goHome(){
     }
   }catch(e){}
   _sessionPages = 0;
+  document.title = 'Aurefolia';
   body.classList.remove('state-reading');
   body.classList.add('state-landing');
   // Coach marks float over the landing (z 120 vs 40) — a "Got it" click
@@ -4308,6 +4368,7 @@ async function openBuffer(buf, titleHint, filePath, targetCfi, opts){
         if(meta.creator) state.currentAuthor = meta.creator.trim();
         el('bookTitle').textContent = realTitle;
         el('bookTitle').setAttribute('title', realTitle);
+        document.title = realTitle + ' — Aurefolia';
         // The board spine lettering was stamped with the filename title in
         // EdgeStacks.reset() — restamp with the real title for the session.
         const btEl = el('boardTitle'); if(btEl) btEl.textContent = realTitle;
@@ -4481,7 +4542,7 @@ async function openBuffer(buf, titleHint, filePath, targetCfi, opts){
     body.classList.add('state-landing');
     updateLandingUI();
     hideLoader();
-    toast('Could not open that file — Aurefolia reads DRM-free EPUBs');
+    showOpenError('Could not open that file — Aurefolia reads DRM-free EPUB, MOBI, AZW, and AZW3 books.', name || filePath);
   }finally{
     state.loading=false;
     if(window.__folioOnBookReady){ const cb=window.__folioOnBookReady; window.__folioOnBookReady=null; cb(); }
@@ -12946,6 +13007,45 @@ function toast(msg){
   const t=el('toast'); t.textContent=msg; t.classList.add('show');
   clearTimeout(toastT); toastT=setTimeout(()=>t.classList.remove('show'),2800);
 }
+function hideOpenError(){
+  const ov = el('openErrOverlay');
+  if(ov) ov.classList.remove('open');
+}
+function showOpenError(rawMsg, fileName){
+  const ov = el('openErrOverlay');
+  if(!ov){ toast(String(rawMsg || 'Could not open book')); return; }
+  const msg = String(rawMsg || 'Could not open book').replace(/^Error:\s*/i, '');
+  const titleEl = el('openErrTitle');
+  const msgEl = el('openErrMsg');
+  const hintEl = el('openErrHint');
+  if(titleEl){
+    const base = fileName ? String(fileName).split(/[\\/]/).pop() : '';
+    titleEl.textContent = base ? `Could not open "${base}"` : 'Could not open book';
+  }
+  if(msgEl) msgEl.textContent = msg;
+  if(hintEl){
+    let hint = '';
+    if(/drm/i.test(msg)) hint = 'Aurefolia only supports DRM-free EPUB, MOBI, AZW, and AZW3 files.';
+    else if(/huff\/cdic/i.test(msg)) hint = 'Tip: convert this file to EPUB or PalmDOC-compressed MOBI using Calibre.';
+    else if(/unsupported mobi compression/i.test(msg)) hint = 'Tip: convert this book to EPUB using Calibre and open the EPUB copy.';
+    else if(/\.(mobi|azw3?)$/i.test(String(fileName || ''))) hint = 'Make sure the file is a DRM-free MOBI/AZW/AZW3, or convert it to EPUB with Calibre.';
+    hintEl.textContent = hint;
+    hintEl.hidden = !hint;
+  }
+  ov.classList.add('open');
+  const ok = el('openErrOk');
+  if(ok){
+    ok.onclick = hideOpenError;
+    setTimeout(()=>{ try{ ok.focus(); }catch(e){} }, 0);
+  }
+  ov.onclick = e => { if(e.target === ov) hideOpenError(); };
+}
+document.addEventListener('keydown', e => {
+  if(e.key === 'Escape'){
+    const ov = el('openErrOverlay');
+    if(ov && ov.classList.contains('open')){ e.preventDefault(); hideOpenError(); }
+  }
+});
 
 /* ---------------- full screen ---------------- */
 function isFullscreen(){
@@ -13526,7 +13626,13 @@ function buildThemeRow(){
     b.className='t-btn'; b.dataset.theme=k;
     const icon = document.createElement('i');
     icon.style.background = t.page;
-    icon.style.boxShadow = `inset 0 0 0 3px ${t.page},inset 0 0 0 20px ${t.ink}`;
+    icon.style.color = t.ink;
+    icon.style.display = 'grid';
+    icon.style.placeItems = 'center';
+    icon.style.font = '600 12px var(--serif)';
+    icon.style.fontStyle = 'normal';
+    icon.style.boxShadow = `inset 0 0 0 1px color-mix(in srgb,${t.ink} 16%,transparent)`;
+    icon.textContent = 'Aa';
     b.appendChild(icon);
     b.appendChild(document.createTextNode(t.label));
     b.addEventListener('click',()=>{ settings.theme=k; settings.themeAuto=false; save(); applyTheme(); relayout(); });
@@ -14076,11 +14182,18 @@ el('btnHelp').addEventListener('click',toggleHelp);
 el('helpClose').addEventListener('click',closePanels);
 el('helpOverlay').addEventListener('click',e=>{ if(e.target===el('helpOverlay')) closePanels(); });
 el('btnSheet').addEventListener('click',toggleSheet);
-// Feature: settings filter — grey out sections that don't match
+// Feature: settings filter — show matching sections and auto-open matching <details>
 el('sheetFilter').addEventListener('input', e => {
   const q = e.target.value.trim().toLowerCase();
   document.querySelectorAll('#sheet .sh-body > section').forEach(sec => {
-    sec.style.display = (!q || sec.textContent.toLowerCase().includes(q)) ? '' : 'none';
+    const match = !q || sec.textContent.toLowerCase().includes(q);
+    sec.style.display = match ? '' : 'none';
+    if(match){
+      sec.querySelectorAll('details.sh-details').forEach(det => {
+        if(q && det.textContent.toLowerCase().includes(q)) det.open = true;
+        else if(!q) det.open = false;
+      });
+    }
   });
 });
 el('sheetClose').addEventListener('click',closePanels);
@@ -15353,13 +15466,13 @@ async function openEpubPath(path){
     }catch(errDisk){
       if(/\.(mobi|azw3?)$/i.test(path)){
         hideLoader();
-        toast(String(errDisk || 'Could not open book'));
+        showOpenError(String(errDisk || 'Could not open book'), path);
         return;
       }
       console.warn('book_open failed, falling back to read_file_bytes:', errDisk);
     }
     const bytes = await invoke('read_file_bytes', { path });
-    if(ipcByteLength(bytes) === 0){ hideLoader(); toast('Could not open that file'); return; }
+    if(ipcByteLength(bytes) === 0){ hideLoader(); showOpenError('The file appears to be empty or unreadable.', path); return; }
     const buf = ipcToBuffer(bytes);
 
     openEpubPath._busy = false;
@@ -15368,7 +15481,7 @@ async function openEpubPath(path){
   }catch(err){
     console.warn('openEpubPath failed:', err);
     hideLoader(); // loadFile pre-shows a loader before delegating here
-    toast('Could not open that file');
+    showOpenError(String((err && err.message) || err || 'Could not open that file.'), path);
   }finally{
     openEpubPath._busy = false;
     if(!handedToOpenBuffer && !state.loading && window.__folioPendingQueue && window.__folioPendingQueue.length){

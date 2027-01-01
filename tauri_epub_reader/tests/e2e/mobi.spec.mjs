@@ -108,7 +108,7 @@ test.describe('MOBI & AZW3 Support tests', () => {
     expect(calls[0].opts).toEqual({ url: 'http://folio-cache.localhost/test_mobi_hash_123/' });
   });
 
-  test('DRM-protected MOBI/AZW files show an informative toast error instead of crashing', async ({ page }) => {
+  test('DRM-protected MOBI/AZW files show an informative error dialog instead of crashing', async ({ page }) => {
     await fresh(page);
 
     // Mock Tauri bridge rejecting with DRM error
@@ -127,7 +127,11 @@ test.describe('MOBI & AZW3 Support tests', () => {
     });
 
     await page.waitForTimeout(200);
-    const toastTxt = await page.locator('#toast').textContent();
-    expect(toastTxt).toContain('DRM-protected');
+    await expect(page.locator('#openErrOverlay')).toHaveClass(/open/);
+    const errTxt = await page.locator('#openErrMsg').textContent();
+    expect(errTxt).toContain('DRM-protected');
+    await expect(page.locator('#openErrHint')).toBeVisible();
+    await page.locator('#openErrOk').click();
+    await expect(page.locator('#openErrOverlay')).not.toHaveClass(/open/);
   });
 });
